@@ -73,6 +73,8 @@ MIT, see [LICENSE](LICENSE).
 - `scripts/MonthlyExpenseSheet.lua`: records money changes, balance check, save / load
 - `scripts/MonthlyExpenseSheetEvents.lua`: multiplayer request / data events
 - `scripts/MonthlyExpenseSheetDisplay.lua`: the sheet (drawn on screen) and its controls
+- `docs/specs/`: what the mod must do, as numbered requirements (records, categories, savegame, multiplayer, the sheet, modDesc)
+- `tests/test_offline.py`: offline tests of the real Lua (`python tests/test_offline.py`, needs `pip install lupa`); each check names the requirement it tests, and every build runs them and the spec check
 - `tests/preview.py`: runs the real Lua outside the game with sample data and renders the sheet to a PNG
 - `previews/icon_mockup.py`: draws the icon
 

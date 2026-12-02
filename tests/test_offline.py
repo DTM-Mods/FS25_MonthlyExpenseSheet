@@ -3,6 +3,7 @@
 
 Usage: python tests/test_offline.py        (needs: pip install lupa)
 Prints one line per test and a summary; exit code 0 = all passed.
+Every check message starts with the IDs of the requirements it tests (docs/specs, e.g. "REC-032 merged amount").
 Every test gets its own Lua state, so tests don't depend on each other."""
 import copy
 import os
@@ -35,7 +36,8 @@ def read_script(rel):
 # ---------------------------------------------------------------- engine stubs (Lua side)
 ENGINE = r"""
 T = {addMoneyCalls = {}, saveCalls = 0, eventClasses = {}, listeners = {}, events = {}, context = "PLAYER",
-     cursor = false, log = {}, texts = {}, rects = 0, bold = false, align = 0}
+     cursor = false, log = {}, texts = {}, rects = 0, rectList = {}, bold = false, align = 0, color = {1, 1, 1, 1},
+     hidden = {}}
 
 print = function(...) table.insert(T.log, table.concat({...}, " ")) end      -- the mod's log lines
 g_currentModName = "FS25_MonthlyExpenseSheet"
@@ -171,15 +173,18 @@ g_inputBinding = {
         T.events[T.context][action] = {target = target, callback = callback}
         return true, T.context .. ":" .. action
     end,
-    setActionEventTextVisibility = function() end
+    setActionEventTextVisibility = function(self, eventId, visible) T.hidden[eventId] = (visible == false) end
 }
-function drawFilledRect() T.rects = T.rects + 1 end
+function drawFilledRect(x, y, w, h, r, g, b, a)
+    T.rects = T.rects + 1
+    table.insert(T.rectList, {x = x, y = y, w = w, h = h, r = r, g = g, b = b, a = a})
+end
 function setTextBold(bold) T.bold = bold end
 function setTextAlignment(align) T.align = align end
-function setTextColor() end
+function setTextColor(r, g, b, a) T.color = {r, g, b, a} end
 function renderText(x, y, size, text)
     assert(type(text) == "string", "renderText without a string")
-    table.insert(T.texts, {x = x, y = y, text = text, bold = T.bold, align = T.align})
+    table.insert(T.texts, {x = x, y = y, text = text, bold = T.bold, align = T.align, color = T.color})
 end
 function getTextWidth(size, text) return size * #text * 0.5 end
 
@@ -223,7 +228,23 @@ function T_dump(months)
     return table.concat(out, "\n")
 end
 -- the sheet: draw it and look at the texts
-function T_draw() T.texts = {}; T.rects = 0; T_listener():draw(); return #T.texts end
+function T_draw() T.texts = {}; T.rects = 0; T.rectList = {}; T_listener():draw(); return #T.texts end
+-- every drawn text equal to text, in drawing order
+function T_findAll(text)
+    local found = {}
+    for _, t in ipairs(T.texts) do if t.text == text then table.insert(found, t) end end
+    return found
+end
+-- the red part of a color: 1 orange (expense), 0.55 green (income / good), 0.9 red (bad), 0.08 dark, 0.92 text, 0.59 dim
+function T_red(t) return math.floor(t.color[1] * 100 + 0.5) / 100 end
+-- scroll bars and their thumbs: rects 4 reference pixels wide (1920 x 1080 layout) and at least 30 high
+function T_scrollBars()
+    local n = 0
+    for _, r in ipairs(T.rectList) do
+        if math.abs(r.w - 4 / 1920) < 1e-9 and r.h >= 30 / 1080 - 1e-9 then n = n + 1 end
+    end
+    return n
+end
 function T_find(text)
     for _, t in ipairs(T.texts) do if t.text == text then return t end end
     return nil
@@ -409,14 +430,14 @@ def test(func):
 def load_scripts_and_hooks_register():
     """all scripts from modDesc.xml load, the listener and every hook are in place, the game's functions still run"""
     assert SCRIPTS == ["scripts/MonthlyExpenseSheet.lua", "scripts/MonthlyExpenseSheetEvents.lua",
-                       "scripts/MonthlyExpenseSheetDisplay.lua"], SCRIPTS
+                       "scripts/MonthlyExpenseSheetDisplay.lua"], "MOD-011 script order: %s" % SCRIPTS
     m = Mod()
     m.run(r"""
-    eq(#T.listeners, 1, "mod event listeners"); eq(T_listener(), MonthlyExpenseSheet, "listener")
-    eq(T.eventClasses.MESRequestEvent, MESRequestEvent, "InitEventClass request")
-    eq(T.eventClasses.MESDataEvent, MESDataEvent, "InitEventClass data")
+    eq(#T.listeners, 1, "MOD-011 mod event listeners"); eq(T_listener(), MonthlyExpenseSheet, "listener")
+    eq(T.eventClasses.MESRequestEvent, MESRequestEvent, "MOD-011 InitEventClass request")
+    eq(T.eventClasses.MESDataEvent, MESDataEvent, "MOD-011 InitEventClass data")
     for _, name in ipairs({"loadMap", "deleteMap", "update", "draw", "mouseEvent"}) do
-        eq(type(MonthlyExpenseSheet[name]), "function", "listener function " .. name)
+        eq(type(MonthlyExpenseSheet[name]), "function", "MOD-011 listener function " .. name)
     end
     assert(FSBaseMission.addMoney ~= T.orig.addMoney, "addMoney is not hooked")
     assert(SellingStation.sellFillType ~= T.orig.sellFillType, "sellFillType is not hooked")
@@ -424,24 +445,24 @@ def load_scripts_and_hooks_register():
     assert(FSCareerMissionInfo.saveToXMLFile ~= T.orig.save, "saveToXMLFile is not hooked")
     assert(AnimalSellEvent.run ~= T.orig.animalRun, "AnimalSellEvent.run is not hooked")
     assert(ProductionPoint.directSell ~= T.orig.ppDirectSell, "ProductionPoint functions are not wrapped")
-    eq(ProductionPoint.new, T.orig.ppNew, "ProductionPoint.new must stay as it is")
-    eq(ProductionPoint.MAX_PRODUCTIONS, 3, "ProductionPoint constant")
-    eq(ProductionPoint.staticHelper(5), 10, "ProductionPoint function called without a point")
+    eq(ProductionPoint.new, T.orig.ppNew, "CAT-052 ProductionPoint.new must stay as it is")
+    eq(ProductionPoint.MAX_PRODUCTIONS, 3, "CAT-052 ProductionPoint constant")
+    eq(ProductionPoint.staticHelper(5), 10, "CAT-052 ProductionPoint function called without a point")
 
     -- the game's addMoney still gets its own arguments and its result comes back
     local result = g_currentMission:addMoney(-50, 1, MoneyType.FUEL, true)
-    eq(result, "addMoney result", "addMoney result")
-    eq(#T.addMoneyCalls, 1, "calls of the game's addMoney")
+    eq(result, "addMoney result", "REC-010 addMoney result")
+    eq(#T.addMoneyCalls, 1, "REC-010 calls of the game's addMoney")
     local call = T.addMoneyCalls[1]
-    eq(call.mission, g_currentMission, "mission"); eq(call.amount, -50, "amount"); eq(call.farmId, 1, "farm")
-    eq(call.moneyType, MoneyType.FUEL, "money type")
+    eq(call.mission, g_currentMission, "REC-010 mission"); eq(call.amount, -50, "REC-010 amount"); eq(call.farmId, 1, "REC-010 farm")
+    eq(call.moneyType, MoneyType.FUEL, "REC-010 money type")
     eq(g_farmManager.farms[1].money, 99950, "farm money")
-    assert(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false) ~= nil, "the charge was not recorded")
+    assert(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false) ~= nil, "REC-010 CAT-010 the charge was not recorded")
 
     -- the key binding is registered together with the player's own
     PlayerInputComponent.registerGlobalPlayerActionEvents({})
     assert(T.playerEventsRegistered, "the game's registerGlobalPlayerActionEvents no longer runs")
-    assert(T.events.PLAYER.MES_TOGGLE_SHEET ~= nil, "MES_TOGGLE_SHEET is not registered")
+    assert(T.events.PLAYER.MES_TOGGLE_SHEET ~= nil, "SHEET-010 MES_TOGGLE_SHEET is not registered")
     """)
 
 
@@ -456,19 +477,21 @@ def load_without_optional_game_parts():
     m.run(r"""
     local l = T_listener()
     T_money(-120, 1, MoneyType.OTHER); T_money(-80, 1, nil); T_money(300, 1, MoneyType.SOLD_ANIMALS)
-    eq(T_type(1, 1308, "other", "finance_other", false).amount, -120, "money of the game itself keeps its title")
-    eq(MonthlyExpenseSheet.findAnimalType("5 goat"), nil, "findAnimalType without an animal system")
-    eq(MonthlyExpenseSheet.getSavegameFilename(), nil, "savegame file without mission info")
+    eq(T_type(1, 1308, "other", "finance_other", false).amount, -120, "MOD-020 money of the game itself keeps its title")
+    eq(MonthlyExpenseSheet.findAnimalType("5 goat"), nil, "MOD-020 findAnimalType without an animal system")
+    eq(MonthlyExpenseSheet.getSavegameFilename(), nil, "MOD-020 savegame file without mission info")
     MonthlyExpenseSheet.saveToXMLFile(nil)
     l:update(1000); l:update(1000)
     MonthlyExpenseSheetDisplay.toggle(); l:update(16)
-    assert(T_draw() > 20, "the sheet draws nothing")
-    assert(T_has("- 120 $"), "amount with the fallback money format")
-    eq(T_heading(), "OCTOBER  -  Year 13", "heading with the fallback month names")
+    assert(T_draw() > 20, "MOD-020 the sheet draws nothing")
+    assert(T_has("- 120 $"), "SHEET-060 amount with the fallback money format")
+    eq(T_heading(), "OCTOBER  -  Year 13", "SHEET-024 heading with the fallback month names")
     l:mouseEvent(0.5, 0.5, true, false, Input.MOUSE_BUTTON_LEFT)
+    assert(T_count(MonthlyExpenseSheet.balances) > 0, "balances before deleteMap")
     l:deleteMap()
-    eq(T.context, "PLAYER", "deleteMap closes the open sheet")
-    eq(T_count(MonthlyExpenseSheet.farms), 0, "records after deleteMap")
+    eq(T.context, "PLAYER", "REC-060 deleteMap closes the open sheet")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "REC-060 records after deleteMap")
+    eq(T_count(MonthlyExpenseSheet.balances), 0, "REC-060 balances after deleteMap")
     """)
     # the other mod's event is hooked at loadMap, when it exists by then
     m2 = Mod(load_map=False)
@@ -477,10 +500,10 @@ def load_without_optional_game_parts():
     ExcessAnimalsSoldEvent = {run = function(event) ran = MonthlyExpenseSheet.sellingAnimalType; return 1, 2 end}
     local before = ExcessAnimalsSoldEvent.run
     T_listener():loadMap("map.i3d")
-    assert(ExcessAnimalsSoldEvent.run ~= before, "ExcessAnimalsSoldEvent.run is not hooked at loadMap")
+    assert(ExcessAnimalsSoldEvent.run ~= before, "MOD-021 ExcessAnimalsSoldEvent.run is not hooked at loadMap")
     local a, b = ExcessAnimalsSoldEvent.run({message = "Excess animals sold - 5 goat"})
-    eq(a + b, 3, "results of the wrapped run"); eq(ran.name, "GOAT", "animal type found from the message")
-    eq(MonthlyExpenseSheet.sellingAnimalType, nil, "marker after the run")
+    eq(a + b, 3, "CAT-050 results of the wrapped run"); eq(ran.name, "GOAT", "CAT-021 CAT-022 animal type found from the message")
+    eq(MonthlyExpenseSheet.sellingAnimalType, nil, "CAT-051 marker after the run")
     """)
 
 
@@ -491,12 +514,12 @@ def texts_and_actions_exist_in_moddesc():
     used = set(re.findall(r'"(mes_\w+)"', src))
     assert len(used) >= 20, used
     missing = sorted(k for k in used if k not in TEXTS)
-    assert not missing, "texts missing in modDesc.xml: %s" % missing
+    assert not missing, "MOD-013 texts missing in modDesc.xml: %s" % missing
     actions = set(re.findall(r"InputAction\.(MES_\w+)", src))
-    assert actions and actions <= set(ACTIONS), (actions, ACTIONS)
+    assert actions and actions <= set(ACTIONS), "MOD-013 actions %s, declared %s" % (actions, ACTIONS)
     for action in ACTIONS:
-        assert "input_" + action in TEXTS, "no input_%s text" % action
-        assert MOD_DESC.find("inputBinding/actionBinding[@action='%s']" % action) is not None, action
+        assert "input_" + action in TEXTS, "MOD-013 no input_%s text" % action
+        assert MOD_DESC.find("inputBinding/actionBinding[@action='%s']" % action) is not None, "MOD-013 no binding for %s" % action
 
 
 # ================================================================ 2. records
@@ -516,18 +539,18 @@ def record_merges_same_hour():
 
     local month = MonthlyExpenseSheet.farms[1][1308]
     eq(month.year, 13, "year"); eq(month.period, 8, "period")
-    eq(T_count(month.types), 3, "types")
+    eq(T_count(month.types), 3, "REC-030 types")
     local wages = month.types["wagePayment|finance_wagePayment-"]
-    eq(wages.amount, -185, "wages amount"); eq(wages.count, 4, "wages charges"); eq(wages.isIncome, false, "wages side")
+    eq(wages.amount, -185, "REC-030 wages amount"); eq(wages.count, 4, "REC-030 wages charges"); eq(wages.isIncome, false, "REC-011 wages side")
     eq(wages.key, "wagePayment|finance_wagePayment-", "type key")
     local refund = month.types["wagePayment|finance_wagePayment+"]
-    eq(refund.amount, 75, "refund amount"); eq(refund.isIncome, true, "refund side")
-    eq(#month.entries, 4, "entries")
+    eq(refund.amount, 75, "REC-030 refund amount"); eq(refund.isIncome, true, "REC-011 refund side")
+    eq(#month.entries, 4, "REC-031 REC-033 entries")
     local first = month.entries[1]
-    eq(first.amount, -175, "merged amount"); eq(first.count, 3, "merged count"); eq(first.minute, 50, "minute of the last charge")
-    eq(first.day, 2, "day"); eq(first.hour, 9, "hour")
-    eq(month.entries[3].amount, -10, "next hour entry"); eq(month.entries[3].count, 1, "next hour count")
-    eq(#MonthlyExpenseSheet.farms[2][1308].entries, 1, "entries of farm 2")
+    eq(first.amount, -175, "REC-032 merged amount"); eq(first.count, 3, "REC-032 merged count"); eq(first.minute, 50, "REC-032 minute of the last charge")
+    eq(first.day, 2, "REC-031 day"); eq(first.hour, 9, "REC-031 hour")
+    eq(month.entries[3].amount, -10, "REC-033 next hour entry"); eq(month.entries[3].count, 1, "REC-033 next hour count")
+    eq(#MonthlyExpenseSheet.farms[2][1308].entries, 1, "REC-014 entries of farm 2")
     """)
 
 
@@ -541,22 +564,22 @@ def add_money_filter_and_time():
     T_money(-500, FarmManager.SPECTATOR_FARM_ID, MoneyType.FUEL)
     g_currentMission:addMoney(nil, 1, MoneyType.FUEL)
     g_currentMission:addMoney(-5, nil, MoneyType.FUEL)
-    eq(T_count(MonthlyExpenseSheet.farms), 0, "farms with records after ignored money")
-    eq(#T.addMoneyCalls, 4, "the game's addMoney ran every time")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "REC-012 farms with records after ignored money")
+    eq(#T.addMoneyCalls, 4, "REC-012 the game's addMoney ran every time")
 
     T_money(-42.5, 2, nil)                                   -- no money type: other, no title
     local other = T_type(2, 1308, "other", "", false)
-    assert(other ~= nil, "money without a type is not recorded as other")
+    assert(other ~= nil, "CAT-010 money without a type is not recorded as other")
     eq(other.amount, -42.5, "amount")
     local entry = MonthlyExpenseSheet.farms[2][1308].entries[1]
-    eq(entry.day, 3, "day"); eq(entry.hour, 14, "hour"); eq(entry.minute, 37, "minute")
+    eq(entry.day, 3, "REC-021 day"); eq(entry.hour, 14, "REC-021 hour"); eq(entry.minute, 37, "REC-021 minute")
 
     g_currentMission.environment.dayTime = 23 * 3600000 + 59 * 60000 + 59999
     local year, period, day, hour, minute = MonthlyExpenseSheet.getNow()
-    eq(hour, 23, "last hour of the day"); eq(minute, 59, "last minute of the day")
+    eq(hour, 23, "REC-021 last hour of the day"); eq(minute, 59, "REC-021 last minute of the day")
     g_currentMission.environment = {}
     year, period, day, hour, minute = MonthlyExpenseSheet.getNow()
-    eq(year * 100 + period, 101, "defaults without a date"); eq(day + hour + minute, 1, "default day and time")
+    eq(year * 100 + period, 101, "REC-022 defaults without a date"); eq(day + hour + minute, 1, "REC-022 default day and time")
     """)
     # on a multiplayer client nothing is recorded: the server keeps the records
     c = Mod(server=False)
@@ -564,8 +587,8 @@ def add_money_filter_and_time():
     T_money(-500, 1, MoneyType.FUEL)
     g_currentMission.hud:showMoneyChange(MoneyType.FUEL, "Some text")
     T_listener():update(1000); T_listener():update(1000)
-    eq(T_count(MonthlyExpenseSheet.farms), 0, "records on a client")
-    eq(T_count(MonthlyExpenseSheet.balances), 0, "balance checks on a client")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "REC-013 records on a client")
+    eq(T_count(MonthlyExpenseSheet.balances), 0, "REC-052 balance checks on a client")
     """)
 
 
@@ -579,10 +602,10 @@ def month_and_year_rollover():
     T_at(13, 12, 1, 0, 0);   T_money(-20, 1, MoneyType.FUEL)
     T_at(14, 1, 1, 0, 0);    T_money(-40, 1, MoneyType.FUEL)
     local months = MonthlyExpenseSheet.farms[1]
-    eq(T_count(months), 3, "months")
-    eq(months[1311].types["purchaseFuel|finance_purchaseFuel-"].amount, -10, "period 11")
-    eq(months[1312].types["purchaseFuel|finance_purchaseFuel-"].amount, -20, "period 12")
-    eq(months[1401].types["purchaseFuel|finance_purchaseFuel-"].amount, -40, "period 1 of the next year")
+    eq(T_count(months), 3, "REC-020 months")
+    eq(months[1311].types["purchaseFuel|finance_purchaseFuel-"].amount, -10, "REC-020 period 11")
+    eq(months[1312].types["purchaseFuel|finance_purchaseFuel-"].amount, -20, "REC-020 period 12")
+    eq(months[1401].types["purchaseFuel|finance_purchaseFuel-"].amount, -40, "REC-020 period 1 of the next year")
     eq(months[1401].year, 14, "year"); eq(months[1401].period, 1, "period")
     eq(#months[1312].entries, 1, "entries of period 12")
 
@@ -605,17 +628,17 @@ def limits_months_and_entries():
         for period = 1, 12 do MonthlyExpenseSheet.record(1, -year, "other", "", year, period, 1, 0, 0) end
     end
     local months = MonthlyExpenseSheet.farms[1]
-    eq(T_count(months), 24, "months kept")
-    eq(months[112], nil, "the oldest year is gone"); assert(months[201] ~= nil and months[312] ~= nil, "newest months missing")
+    eq(T_count(months), 24, "REC-040 months kept")
+    eq(months[112], nil, "REC-040 the oldest year is gone"); assert(months[201] ~= nil and months[312] ~= nil, "REC-040 newest months missing")
 
     -- 410 entries in one month (one per hour): the first 10 drop out, the type's total keeps everything
     for i = 0, 409 do
         MonthlyExpenseSheet.record(2, -1, "other", "", 5, 1, 1 + math.floor(i / 24), i % 24, 0)
     end
     local month = MonthlyExpenseSheet.farms[2][501]
-    eq(#month.entries, 400, "entries kept")
-    eq(month.entries[1].hour, 10, "oldest kept entry"); eq(month.entries[400].day, 18, "newest entry")
-    eq(month.types["other|-"].amount, -410, "type total"); eq(month.types["other|-"].count, 410, "type charges")
+    eq(#month.entries, 400, "REC-041 entries kept")
+    eq(month.entries[1].hour, 10, "REC-041 oldest kept entry"); eq(month.entries[400].day, 18, "REC-041 newest entry")
+    eq(month.types["other|-"].amount, -410, "REC-041 type total"); eq(month.types["other|-"].count, 410, "REC-041 type charges")
     """)
 
 
@@ -626,30 +649,38 @@ def category_selling_and_production():
     m.run(r"""
     local station = {}
     local a, b = SellingStation.sellFillType(station, 1, 100, 2, "extra")
-    eq(a, "sold", "first result"); eq(b, 200, "second result"); eq(station.extra, "extra", "further arguments")
-    eq(MonthlyExpenseSheet.sellingFillType, nil, "fill type marker after the sale")
-    eq(MonthlyExpenseSheet.sellingStation, nil, "station marker after the sale")
+    eq(a, "sold", "CAT-050 first result"); eq(b, 200, "CAT-050 second result"); eq(station.extra, "extra", "CAT-050 further arguments")
+    eq(MonthlyExpenseSheet.sellingFillType, nil, "CAT-051 fill type marker after the sale")
+    eq(MonthlyExpenseSheet.sellingStation, nil, "CAT-051 station marker after the sale")
     local wheat = T_type(1, 1308, "mesSold", "Wheat", true)
-    assert(wheat ~= nil, "the sale is not listed under the fill type"); eq(wheat.amount, 200, "amount")
-    eq(T_type(1, 1308, "soldProducts", "finance_soldProducts", true), nil, "the sale under the game's own type")
+    assert(wheat ~= nil, "CAT-020 the sale is not listed under the fill type"); eq(wheat.amount, 200, "CAT-020 amount")
+    eq(T_type(1, 1308, "soldProducts", "finance_soldProducts", true), nil, "CAT-020 the sale under the game's own type")
     SellingStation.sellFillType(station, 1, 5, 99)           -- unknown fill type: the game's own type
-    eq(T_type(1, 1308, "soldProducts", "finance_soldProducts", true).amount, 10, "sale of an unknown fill type")
+    eq(T_type(1, 1308, "soldProducts", "finance_soldProducts", true).amount, 10, "CAT-020 sale of an unknown fill type")
 
     local mill = {farmId = 1, outputFillTypeIdsDirectSell = {[3] = true},
         activeProductions = {{outputs = {{type = 3}, {type = 4, sellDirectly = true}, {type = 5}, {type = 3}}}, {outputs = {{type = 9, sellDirectly = true}}}}}
     local bakery = {farmId = 1, activeProductions = {{outputs = {{type = 5, sellDirectly = true}}}}}
-    eq(MonthlyExpenseSheet.getProductionSaleText(mill), "Flour, Bread, 9", "products sold directly")
-    eq(MonthlyExpenseSheet.getProductionSaleText({}), "?", "production point without productions")
+    eq(MonthlyExpenseSheet.getProductionSaleText(mill), "Flour, Bread, 9", "CAT-023 products sold directly")
+    eq(MonthlyExpenseSheet.getProductionSaleText({}), "?", "CAT-023 production point without productions")
     local r1, r2 = ProductionPoint.directSell(mill, 700)
-    eq(r1, "done", "first result"); eq(r2, 700, "second result")
-    eq(T_type(1, 1308, "mesSold", "Flour, Bread, 9", true).amount, 700, "direct sale")
-    eq(MonthlyExpenseSheet.productionPoint, nil, "marker after the call")
+    eq(r1, "done", "CAT-050 first result"); eq(r2, 700, "CAT-050 second result")
+    eq(T_type(1, 1308, "mesSold", "Flour, Bread, 9", true).amount, 700, "CAT-023 direct sale")
+    eq(MonthlyExpenseSheet.productionPoint, nil, "CAT-051 marker after the call")
     ProductionPoint.outer(mill, bakery, 40)                  -- nested: the outer point is back after the inner call
-    eq(T_type(1, 1308, "mesSold", "Cake", true).amount, 40, "inner point")
-    eq(T_type(1, 1308, "mesSold", "Flour, Bread, 9", true).amount, 740, "outer point")
-    eq(MonthlyExpenseSheet.productionPoint, nil, "marker after the nested call")
+    eq(T_type(1, 1308, "mesSold", "Cake", true).amount, 40, "CAT-025 inner point")
+    eq(T_type(1, 1308, "mesSold", "Flour, Bread, 9", true).amount, 740, "CAT-025 outer point")
+    eq(MonthlyExpenseSheet.productionPoint, nil, "CAT-025 CAT-051 marker after the nested call")
     ProductionPoint.directSell(mill, -15)                    -- a cost inside a production point is not a sale
-    eq(T_type(1, 1308, "soldProducts", "finance_soldProducts", false).amount, -15, "cost of a production point")
+    eq(T_type(1, 1308, "soldProducts", "finance_soldProducts", false).amount, -15, "CAT-024 cost of a production point")
+    -- costs while a selling station or an animal sale runs keep their own type too
+    MonthlyExpenseSheet.sellingFillType = 2; T_money(-8, 1, MoneyType.FUEL); MonthlyExpenseSheet.clearContext()
+    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -8, "CAT-024 cost during a selling station sale")
+    MonthlyExpenseSheet.sellingAnimalType = g_currentMission.animalSystem.types[1]; T_money(-9, 1, MoneyType.FUEL)
+    MonthlyExpenseSheet.clearContext()
+    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -17, "CAT-024 cost during an animal sale")
+    eq(T_type(1, 1308, "mesSold", "Wheat", true).amount, 200, "CAT-024 the sale's own row got no costs")
+    eq(T_type(1, 1308, "mesSold", "Goats", false), nil, "CAT-024 no sale row for a cost")
     """)
 
 
@@ -669,30 +700,30 @@ def category_generator_and_stale_marker():
     local shed = placeable("wind.xml", "Wind Turbine", 1, 0); shed.spec_incomePerHour = nil
     g_currentMission.placeableSystem.placeables = {solar, wind1, otherFarm, shed, wind2}
 
-    eq(PlaceableIncomePerHour.onHourChanged(solar), "hour done", "result of the game function")
+    eq(PlaceableIncomePerHour.onHourChanged(solar), "hour done", "CAT-050 result of the game function")
     PlaceableIncomePerHour.onHourChanged(wind1); PlaceableIncomePerHour.onHourChanged(wind2)
     PlaceableIncomePerHour.onHourChanged(otherFarm)
-    eq(MonthlyExpenseSheet.incomePlaceable, nil, "marker after the call")
-    eq(T_type(1, 1308, "mesGenerator", "Solar Panel", true).amount, 30, "single placeable")
-    eq(T_type(1, 1308, "mesGenerator", "Wind Turbine 1", true).amount, 100, "first of two")
-    eq(T_type(1, 1308, "mesGenerator", "Wind Turbine 2", true).amount, 110, "second of two")
-    eq(T_type(2, 1308, "mesGenerator", "Wind Turbine", true).amount, 90, "the other farm's only turbine")
+    eq(MonthlyExpenseSheet.incomePlaceable, nil, "CAT-051 marker after the call")
+    eq(T_type(1, 1308, "mesGenerator", "Solar Panel", true).amount, 30, "CAT-030 single placeable")
+    eq(T_type(1, 1308, "mesGenerator", "Wind Turbine 1", true).amount, 100, "CAT-031 first of two")
+    eq(T_type(1, 1308, "mesGenerator", "Wind Turbine 2", true).amount, 110, "CAT-031 second of two")
+    eq(T_type(2, 1308, "mesGenerator", "Wind Turbine", true).amount, 90, "CAT-031 the other farm's only turbine")
 
     -- other money while a placeable is being paid keeps its own type
     MonthlyExpenseSheet.incomePlaceable = solar
     T_money(-5, 1, MoneyType.FUEL)
-    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -5, "other money type")
+    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -5, "CAT-032 other money type")
 
     -- the game function fails: the marker stays until the next frame, then it is gone
     solar.broken = true
     local ok = pcall(PlaceableIncomePerHour.onHourChanged, solar)
-    eq(ok, false, "the failing game function"); eq(MonthlyExpenseSheet.incomePlaceable, solar, "marker after the failure")
+    eq(ok, false, "the failing game function"); eq(MonthlyExpenseSheet.incomePlaceable, solar, "CAT-051 marker after the failure")
     MonthlyExpenseSheet.sellingFillType = 2; MonthlyExpenseSheet.sellingAnimalType = {}; MonthlyExpenseSheet.productionPoint = {}
     T_listener():update(16)
-    eq(MonthlyExpenseSheet.incomePlaceable, nil, "placeable marker after update")
-    eq(MonthlyExpenseSheet.sellingFillType, nil, "fill type marker after update")
-    eq(MonthlyExpenseSheet.sellingAnimalType, nil, "animal marker after update")
-    eq(MonthlyExpenseSheet.productionPoint, nil, "production point marker after update")
+    eq(MonthlyExpenseSheet.incomePlaceable, nil, "CAT-051 placeable marker after update")
+    eq(MonthlyExpenseSheet.sellingFillType, nil, "CAT-051 fill type marker after update")
+    eq(MonthlyExpenseSheet.sellingAnimalType, nil, "CAT-051 animal marker after update")
+    eq(MonthlyExpenseSheet.productionPoint, nil, "CAT-051 production point marker after update")
     """)
 
 
@@ -702,45 +733,45 @@ def category_animals_and_popup_text():
     m = Mod()
     m.run(r"""
     local goat, cow = g_currentMission.animalSystem.types[1], g_currentMission.animalSystem.types[2]
-    eq(AnimalSellEvent.run({husbandry = {spec_husbandryAnimals = {animalType = goat}}, price = 900, farmId = 1}), "animals sold", "result")
+    eq(AnimalSellEvent.run({husbandry = {spec_husbandryAnimals = {animalType = goat}}, price = 900, farmId = 1}), "animals sold", "CAT-050 result")
     AnimalSellEvent.run({object = {spec_husbandryAnimals = {animalType = cow}}, price = 400, farmId = 1})
-    eq(MonthlyExpenseSheet.sellingAnimalType, nil, "marker after the sale")
-    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 900, "type with a group title")
-    eq(T_type(1, 1308, "mesSold", "Cow", true).amount, 400, "type without a group title")
-    eq(MonthlyExpenseSheet.getAnimalTitle({name = "WATER_BUFFALO"}), "Water buffalo", "title from the name")
-    eq(MonthlyExpenseSheet.getAnimalTitle({name = "COW", groupTitle = ""}), "Cow", "title with an empty group title")
-    eq(MonthlyExpenseSheet.getAnimalTitle({}), "?", "title without a name")
-    eq(MonthlyExpenseSheet.findAnimalType("Excess animals sold - 5 Goat"), goat, "animal named in a text")
-    eq(MonthlyExpenseSheet.findAnimalType("nothing here"), nil, "text without an animal")
+    eq(MonthlyExpenseSheet.sellingAnimalType, nil, "CAT-051 marker after the sale")
+    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 900, "CAT-021 type with a group title")
+    eq(T_type(1, 1308, "mesSold", "Cow", true).amount, 400, "CAT-021 type without a group title")
+    eq(MonthlyExpenseSheet.getAnimalTitle({name = "WATER_BUFFALO"}), "Water buffalo", "CAT-021 title from the name")
+    eq(MonthlyExpenseSheet.getAnimalTitle({name = "COW", groupTitle = ""}), "Cow", "CAT-021 title with an empty group title")
+    eq(MonthlyExpenseSheet.getAnimalTitle({}), "?", "CAT-021 title without a name")
+    eq(MonthlyExpenseSheet.findAnimalType("Excess animals sold - 5 Goat"), goat, "CAT-022 animal named in a text")
+    eq(MonthlyExpenseSheet.findAnimalType("nothing here"), nil, "CAT-022 text without an animal")
 
     -- popup of a mod: "Delivery Costs 12 - 3" -> listed as "Delivery Costs", numbers left out
     local hud = g_currentMission.hud
     T_at(13, 8, 2, 7, 15)
     T_money(-60, 1, MoneyType.OTHER); hud:showMoneyChange(MoneyType.OTHER, "Delivery Costs 12 - 3")
     T_money(-40, 1, MoneyType.OTHER); hud:showMoneyChange(MoneyType.OTHER, " - Delivery Costs 7")
-    eq(#hud.shown, 2, "the game's showMoneyChange still runs")
+    eq(#hud.shown, 2, "CAT-050 the game's showMoneyChange still runs")
     local popup = T_type(1, 1308, "mesPopup", "Delivery Costs", false)
-    assert(popup ~= nil, "no row for the popup text"); eq(popup.amount, -100, "popup amount"); eq(popup.count, 2, "popup charges")
-    eq(T_type(1, 1308, "other", "finance_other", false), nil, "the money is still listed under the old type")
+    assert(popup ~= nil, "CAT-041 no row for the popup text"); eq(popup.amount, -100, "CAT-041 popup amount"); eq(popup.count, 2, "CAT-041 popup charges")
+    eq(T_type(1, 1308, "other", "finance_other", false), nil, "CAT-041 the money is still listed under the old type")
     local entries, n = MonthlyExpenseSheet.farms[1][1308].entries, 0
     for _, e in ipairs(entries) do
-        assert(e.typeKey ~= "other|finance_other-", "an entry of the old type is left")
-        if e.typeKey == "mesPopup|Delivery Costs-" then n = n + 1; eq(e.amount, -100, "entry amount"); eq(e.count, 2, "entry count"); eq(e.minute, 15, "entry minute") end
+        assert(e.typeKey ~= "other|finance_other-", "CAT-041 an entry of the old type is left")
+        if e.typeKey == "mesPopup|Delivery Costs-" then n = n + 1; eq(e.amount, -100, "CAT-041 entry amount"); eq(e.count, 2, "CAT-041 entry count"); eq(e.minute, 15, "CAT-041 entry minute") end
     end
-    eq(n, 1, "popup entries")
+    eq(n, 1, "CAT-041 popup entries")
 
     -- animals sold by a mod's popup: one row per animal type
     T_money(250, 1, MoneyType.SOLD_ANIMALS); hud:showMoneyChange(MoneyType.SOLD_ANIMALS, "Excess animals - 5 goat")
-    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 1150, "animals sold by popup")
+    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 1150, "CAT-042 animals sold by popup")
 
     -- not moved: the popup is for another money type, has no text, or nothing was recorded just before
     T_money(-7, 1, MoneyType.FUEL); hud:showMoneyChange(MoneyType.WAGES, "Wrong type")
     T_money(-7, 1, MoneyType.FUEL); hud:showMoneyChange(MoneyType.FUEL, nil)
     T_money(-7, 1, MoneyType.FUEL); hud:showMoneyChange(MoneyType.FUEL, " 12 - ")
     hud:showMoneyChange(MoneyType.FUEL, "Second popup without new money")
-    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -21, "money that keeps its type")
-    eq(T_type(1, 1308, "mesPopup", "Wrong type", false), nil, "popup of another money type")
-    eq(T_type(1, 1308, "mesPopup", "Second popup without new money", false), nil, "popup without money")
+    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -21, "CAT-043 money that keeps its type")
+    eq(T_type(1, 1308, "mesPopup", "Wrong type", false), nil, "CAT-043 popup of another money type")
+    eq(T_type(1, 1308, "mesPopup", "Second popup without new money", false), nil, "CAT-043 popup without money")
     """)
 
 
@@ -752,16 +783,16 @@ def category_other_money_gets_mod_name():
     local pay = assert(loadstring("g_currentMission:addMoney(-75, 1, MoneyType.OTHER, true) return 1", "@C:/mods/FS25_Delivery/scripts/Delivery.lua"))
     pay(); pay()
     local t = T_type(1, 1308, "other", "finance_other@@Delivery Mod", false)
-    assert(t ~= nil, "no row with the mod's title"); eq(t.amount, -150, "amount")
-    eq(MonthlyExpenseSheet.getTypeName(t), "Delivery Mod", "name of the row")
+    assert(t ~= nil, "CAT-040 no row with the mod's title"); eq(t.amount, -150, "CAT-040 amount")
+    eq(MonthlyExpenseSheet.getTypeName(t), "Delivery Mod", "CAT-040 name of the row")
     -- the mod's own type and title are kept
     local own = assert(loadstring("g_currentMission:addMoney(-9, 1, MoneyType.FUEL, true) return 1", "@C:/mods/FS25_Delivery/scripts/Fuel.lua"))
     own()
-    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -9, "money with a real type")
+    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -9, "CAT-040 money with a real type")
     -- money from this mod's own directory or the game is not credited to a mod
     local game = assert(loadstring("g_currentMission:addMoney(-3, 1, MoneyType.OTHER, true) return 1", "@C:/mods/FS25_MonthlyExpenseSheet/x.lua"))
     game()
-    eq(T_type(1, 1308, "other", "finance_other", false).amount, -3, "money of the game itself")
+    eq(T_type(1, 1308, "other", "finance_other", false).amount, -3, "CAT-040 money of the game itself")
     """)
 
 
@@ -772,23 +803,23 @@ def balance_check_untracked_changes():
     m.run(r"""
     local l, farm = T_listener(), g_farmManager.farms[1]
     l:update(16)                                   -- first check: only remembers the balances
-    eq(T_count(MonthlyExpenseSheet.farms), 0, "records after the first check")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "REC-052 records after the first check")
     T_money(-200, 1, MoneyType.FUEL)              -- goes through addMoney
     farm.money = farm.money + 5000                 -- a mod changes the balance directly
     g_farmManager.farms[0].money = 123             -- spectators are ignored
     l:update(500)
-    eq(T_type(1, 1308, "mesUntracked", "", true), nil, "checked before the interval was over")
+    eq(T_type(1, 1308, "mesUntracked", "", true), nil, "REC-050 checked before the interval was over")
     l:update(500)
     local untracked = T_type(1, 1308, "mesUntracked", "", true)
-    assert(untracked ~= nil, "the direct change was not recorded"); eq(untracked.amount, 5000, "untracked amount")
-    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -200, "recorded money")
-    eq(MonthlyExpenseSheet.farms[0], nil, "spectator farm"); eq(MonthlyExpenseSheet.farms[2], nil, "farm without changes")
+    assert(untracked ~= nil, "REC-050 REC-051 the direct change was not recorded"); eq(untracked.amount, 5000, "REC-051 untracked amount")
+    eq(T_type(1, 1308, "purchaseFuel", "finance_purchaseFuel", false).amount, -200, "REC-052 recorded money")
+    eq(MonthlyExpenseSheet.farms[0], nil, "REC-052 spectator farm"); eq(MonthlyExpenseSheet.farms[2], nil, "REC-051 farm without changes")
     l:update(1000); l:update(1000)
-    eq(untracked.count, 1, "the change is recorded once")
+    eq(untracked.count, 1, "REC-052 the change is recorded once")
     farm.money = farm.money - 0.5; l:update(1000)  -- under 1: ignored
-    eq(T_type(1, 1308, "mesUntracked", "", false), nil, "tiny change")
+    eq(T_type(1, 1308, "mesUntracked", "", false), nil, "REC-051 tiny change")
     farm.money = farm.money - 300; l:update(1000)
-    eq(T_type(1, 1308, "mesUntracked", "", false).amount, -300, "untracked expense")
+    eq(T_type(1, 1308, "mesUntracked", "", false).amount, -300, "REC-051 untracked expense")
     """)
 
 
@@ -800,25 +831,25 @@ def type_names():
     local function name(statistic, title, isIncome)
         return MonthlyExpenseSheet.getTypeName({statistic = statistic, title = title, isIncome = isIncome == true})
     end
-    eq(name("mesUntracked", ""), "Untracked balance changes", "untracked")
-    eq(name("mesPopup", "Delivery Costs"), "Delivery Costs", "popup text")
-    eq(name("mesSold", "Wheat"), "Sold Wheat", "sold")
-    eq(name("mesGenerator", "Wind Turbine 2"), "Generator: Wind Turbine 2", "generator")
-    eq(name("other", "finance_other@@Delivery Mod"), "Delivery Mod", "mod that paid")
-    eq(name("wagePayment", "finance_wagePayment"), "Wages", "the game's text of the title")
-    eq(name("other", "uwm_finance_expense"), "Trading expense", "text of another mod")
-    eq(name("other", "uwm_finance_depotExpense"), "Uwm depot expense", "unknown text key as words")
-    eq(name("other", "Delivery Costs (2.5%)"), "Delivery Costs (2.5%)", "plain text")
-    eq(name("purchaseFuel", ""), "Fuel", "the game's text of the statistic")
-    eq(name("other", "", true), "Other", "other, with the game's finance_other text")
-    eq(name("", nil, false), "Other expenses", "no statistic and no title")
+    eq(name("mesUntracked", ""), "Untracked balance changes", "CAT-015 untracked")
+    eq(name("mesPopup", "Delivery Costs"), "Delivery Costs", "CAT-015 popup text")
+    eq(name("mesSold", "Wheat"), "Sold Wheat", "CAT-015 sold")
+    eq(name("mesGenerator", "Wind Turbine 2"), "Generator: Wind Turbine 2", "CAT-015 generator")
+    eq(name("other", "finance_other@@Delivery Mod"), "Delivery Mod", "CAT-040 mod that paid")
+    eq(name("wagePayment", "finance_wagePayment"), "Wages", "CAT-011 the game's text of the title")
+    eq(name("other", "uwm_finance_expense"), "Trading expense", "CAT-011 text of another mod")
+    eq(name("other", "uwm_finance_depotExpense"), "Uwm depot expense", "CAT-012 unknown text key as words")
+    eq(name("other", "Delivery Costs (2.5%)"), "Delivery Costs (2.5%)", "CAT-012 plain text")
+    eq(name("purchaseFuel", ""), "Fuel", "CAT-011 the game's text of the statistic")
+    eq(name("other", "", true), "Other", "CAT-013 other, with the game's finance_other text")
+    eq(name("", nil, false), "Other expenses", "CAT-013 no statistic and no title")
     T_TEXTS.finance_other = nil                                -- without that text: the mod's own
-    eq(name("other", "", true), "Other income", "other income")
-    eq(name("other", "", false), "Other expenses", "other expenses")
-    eq(name("other", "finance_other", false), "Other expenses", "other with the game's title")
-    eq(name("harvestIncome", "finance_unknownKey"), "Harvest Income", "statistic as words")
-    eq(MonthlyExpenseSheet.keyToWords("finance"), "finance", "key with nothing left")
-    eq(MonthlyExpenseSheet.findModText("nope"), nil, "text no mod has")
+    eq(name("other", "", true), "Other income", "CAT-013 other income")
+    eq(name("other", "", false), "Other expenses", "CAT-013 other expenses")
+    eq(name("other", "finance_other", false), "Other expenses", "CAT-013 other with the game's title")
+    eq(name("harvestIncome", "finance_unknownKey"), "Harvest Income", "CAT-014 statistic as words")
+    eq(MonthlyExpenseSheet.keyToWords("finance"), "finance", "CAT-012 key with nothing left")
+    eq(MonthlyExpenseSheet.findModText("nope"), nil, "CAT-011 text no mod has")
     """)
 
 
@@ -833,47 +864,61 @@ def savegame_round_trip():
     T_at(14, 1, 2, 0, 5);   T_money(-7, 2, MoneyType.FUEL)
     SAVED = T_dump(MonthlyExpenseSheet.farms[1]); SAVED2 = T_dump(MonthlyExpenseSheet.farms[2])
     g_currentMission.missionInfo:saveToXMLFile()
-    eq(T.saveCalls, 1, "the game's own save still runs")
-    eq(MonthlyExpenseSheet.getSavegameFilename(), "C:/savegame1/monthlyExpenseSheet.xml", "file name")
+    eq(T.saveCalls, 1, "SAVE-010 the game's own save still runs")
+    eq(MonthlyExpenseSheet.getSavegameFilename(), "C:/savegame1/monthlyExpenseSheet.xml", "SAVE-010 file name")
     """)
-    assert list(m.disk) == ["C:/savegame1/monthlyExpenseSheet.xml"], list(m.disk)
+    assert list(m.disk) == ["C:/savegame1/monthlyExpenseSheet.xml"], "SAVE-010 files written: %s" % list(m.disk)
     assert not m.xml, "XML handle left open after saving"
     root = m.disk["C:/savegame1/monthlyExpenseSheet.xml"]
-    assert root.tag == "monthlyExpenseSheet" and len(root.findall("farm")) == 2, ET.tostring(root)
+    assert root.tag == "monthlyExpenseSheet" and len(root.findall("farm")) == 2, "SAVE-011 %s" % ET.tostring(root)
+    # SAVE-011 the attributes of a farm, a month, a category and a charge
+    farm1 = [f for f in root.findall("farm") if f.get("id") == "1"]
+    assert len(farm1) == 1, "SAVE-011 farm 1 by its id: %s" % ET.tostring(root)
+    months = {(mo.get("year"), mo.get("period")): mo for mo in farm1[0].findall("month")}
+    assert sorted(months) == [("13", "7"), ("13", "8")], "SAVE-011 months of farm 1: %s" % sorted(months)
+    (wages,) = months[("13", "7")].findall("type")
+    assert (wages.get("statistic"), wages.get("title"), wages.get("isIncome"), float(wages.get("amount")), wages.get("count")) \
+        == ("wagePayment", "finance_wagePayment", "false", -1244.75, "2"), "SAVE-011 category %s" % wages.attrib
+    (charge,) = months[("13", "7")].findall("entry")
+    assert (charge.get("type"), charge.get("day"), charge.get("hour"), charge.get("minute"), float(charge.get("amount")),
+            charge.get("count")) == ("wagePayment|finance_wagePayment-", "4", "22", "10", -1244.75, "2"), \
+        "SAVE-011 charge %s" % charge.attrib
+    sold = [t for t in months[("13", "8")].findall("type") if t.get("statistic") == "soldAnimals"]
+    assert len(sold) == 1 and sold[0].get("isIncome") == "true", "SAVE-011 income category %s" % [t.attrib for t in sold]
     m.run(r"""
     MonthlyExpenseSheet.farms = {junk = true}
     MonthlyExpenseSheet.loadFromXMLFile()
     eq(T_count(MonthlyExpenseSheet.farms), 2, "farms loaded")
-    eq(T_dump(MonthlyExpenseSheet.farms[1]), SAVED, "farm 1 after loading")
-    eq(T_dump(MonthlyExpenseSheet.farms[2]), SAVED2, "farm 2 after loading")
-    assert(T.log[#T.log]:find("Loaded records from C:/savegame1/monthlyExpenseSheet.xml", 1, true), "no log line for loading")
+    eq(T_dump(MonthlyExpenseSheet.farms[1]), SAVED, "SAVE-020 farm 1 after loading")
+    eq(T_dump(MonthlyExpenseSheet.farms[2]), SAVED2, "SAVE-020 farm 2 after loading")
+    assert(T.log[#T.log]:find("Loaded records from C:/savegame1/monthlyExpenseSheet.xml", 1, true), "SAVE-020 no log line for loading")
     -- loaded records go on like before: same hour merges into the loaded entry
     T_at(14, 1, 2, 0, 50); T_money(-3, 2, MoneyType.FUEL)
-    eq(#MonthlyExpenseSheet.farms[2][1401].entries, 1, "entries after another charge")
-    eq(MonthlyExpenseSheet.farms[2][1401].entries[1].amount, -10, "merged amount")
+    eq(#MonthlyExpenseSheet.farms[2][1401].entries, 1, "SAVE-023 entries after another charge")
+    eq(MonthlyExpenseSheet.farms[2][1401].entries[1].amount, -10, "SAVE-023 merged amount")
     """)
     assert not m.xml, "XML handle left open after loading"
     # loadMap on the server reads the file; a new savegame (no file, no directory) starts empty
     m.run(r"""
     MonthlyExpenseSheet.farms = {}
     T_listener():loadMap("map.i3d")
-    eq(T_count(MonthlyExpenseSheet.farms), 2, "farms after loadMap")
+    eq(T_count(MonthlyExpenseSheet.farms), 2, "SAVE-020 farms after loadMap")
     g_currentMission.missionInfo.savegameDirectory = "C:/savegame2"; T_listener():loadMap("map.i3d")
-    eq(T_count(MonthlyExpenseSheet.farms), 0, "farms of a savegame without a file")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "SAVE-021 farms of a savegame without a file")
     g_currentMission.missionInfo.savegameDirectory = nil
     MonthlyExpenseSheet.loadFromXMLFile(); g_currentMission.missionInfo:saveToXMLFile()
     """)
-    assert len(m.disk) == 1, list(m.disk)
+    assert len(m.disk) == 1, "SAVE-012 written without a savegame folder: %s" % list(m.disk)
     # a client neither loads nor saves
     c = Mod(server=False)
     c.disk["C:/savegame1/monthlyExpenseSheet.xml"] = root
     c.run(r"""
     T_listener():loadMap("map.i3d")
-    eq(T_count(MonthlyExpenseSheet.farms), 0, "records loaded on a client")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "SAVE-021 records loaded on a client")
     MonthlyExpenseSheet.farms[1] = {}
     g_currentMission.missionInfo.savegameDirectory = "C:/client"; g_currentMission.missionInfo:saveToXMLFile()
     """)
-    assert list(c.disk) == ["C:/savegame1/monthlyExpenseSheet.xml"], list(c.disk)
+    assert list(c.disk) == ["C:/savegame1/monthlyExpenseSheet.xml"], "SAVE-012 written on a client: %s" % list(c.disk)
 
 
 @test
@@ -893,15 +938,15 @@ def savegame_entry_without_type():
     T_listener():loadMap("map.i3d")
     local month = MonthlyExpenseSheet.farms[1][1308]
     eq(#month.entries, 3, "entries loaded")
-    eq(month.entries[1].typeKey, MonthlyExpenseSheet.getType(month, "other", "", false).key, "key of an expense without a type")
-    eq(month.entries[2].typeKey, MonthlyExpenseSheet.getType(month, "other", "", true).key, "key of an income without a type")
+    eq(month.entries[1].typeKey, MonthlyExpenseSheet.getType(month, "other", "", false).key, "SAVE-022 key of an expense without a type")
+    eq(month.entries[2].typeKey, MonthlyExpenseSheet.getType(month, "other", "", true).key, "SAVE-022 key of an income without a type")
     eq(month.entries[3].typeKey, "other|-", "key that was saved")
     eq(T_count(month.types), 2, "types after loading")
     MonthlyExpenseSheetDisplay.open(); T_draw()
-    assert(T_has("Oct 2   07:15") and T_has("- $50"), "the expense without a type is missing in the details")
+    assert(T_has("Oct 2   07:15") and T_has("- $50"), "SAVE-022 the expense without a type is missing in the details")
     assert(not T_has("Oct 3   08:30"), "the income is listed with the expenses")
     T_press("LR", 1); T_draw()
-    assert(T_has("Oct 3   08:30") and T_has("+ $20"), "the income without a type is missing in the details")
+    assert(T_has("Oct 3   08:30") and T_has("+ $20"), "SAVE-022 the income without a type is missing in the details")
     """)
 
 
@@ -924,31 +969,31 @@ def request_event_stream_and_server_answer():
     eq(getmetatable(sent).__index, MESRequestEvent, "class of the event")
     sent:writeStream(1, T.serverConnection)
     """)
-    assert m.stream == [("uintN", 4, 1)], m.stream
+    assert m.stream == [("uintN", 4, 1)], "MP-010 the request in the stream: %s" % m.stream
     m.run(r"""
     g_farmManager.userFarms = {[7] = 1, [8] = 2}
     local client = T_connection(false, 7)
     local received = MESRequestEvent.emptyNew()
     received:readStream(1, client)
     eq(received.farmId, 1, "farm read from the stream")
-    eq(#client.sent, 1, "answers to the requesting connection")
+    eq(#client.sent, 1, "MP-011 answers to the requesting connection")
     local answer = client.sent[1]
     eq(getmetatable(answer).__index, MESDataEvent, "class of the answer")
-    eq(answer.farmId, 1, "farm of the answer"); eq(answer.months, MonthlyExpenseSheet.farms[1], "months of the answer")
-    eq(#T.serverConnection.sent, 0, "events sent anywhere else")
+    eq(answer.farmId, 1, "MP-011 farm of the answer"); eq(answer.months, MonthlyExpenseSheet.farms[1], "MP-020 months of the answer")
+    eq(#T.serverConnection.sent, 0, "MP-011 events sent anywhere else")
 
     -- another farm's records are not handed out, nor to a player without a farm
     local nosy = T_connection(false, 8); MESRequestEvent.new(1):run(nosy)
-    eq(#nosy.sent, 0, "answers for another farm")
+    eq(#nosy.sent, 0, "MP-011 answers for another farm")
     local stranger = T_connection(false, 99); MESRequestEvent.new(1):run(stranger)
-    eq(#stranger.sent, 0, "answers for a player without a farm")
+    eq(#stranger.sent, 0, "MP-011 answers for a player without a farm")
     -- a farm without records gets an empty answer
     g_farmManager.farms[3] = {farmId = 3, money = 0}; g_farmManager.userFarms[9] = 3
     local newFarm = T_connection(false, 9); MESRequestEvent.new(3):run(newFarm)
-    eq(#newFarm.sent, 1, "answers for a farm without records"); eq(next(newFarm.sent[1].months), nil, "its months")
+    eq(#newFarm.sent, 1, "MP-012 answers for a farm without records"); eq(next(newFarm.sent[1].months), nil, "MP-012 its months")
     -- on a client (the event came from the server) nothing happens
     local fromServer = T_connection(true, 7); MESRequestEvent.new(1):run(fromServer)
-    eq(#fromServer.sent, 0, "answers on a client")
+    eq(#fromServer.sent, 0, "MP-013 answers on a client")
     """)
     assert not m.stream, "stream not read to the end: %s" % m.stream
 
@@ -973,16 +1018,16 @@ def data_event_stream_round_trip():
     local received = MESDataEvent.emptyNew()
     received:readStream(5, T.serverConnection)
     eq(received.farmId, 1, "farm")
-    eq(T_dump(received.months), EXPECTED, "records after the stream")
-    eq(received.months[1308].types["other|Delivery Costs (2.5%)-"].isIncome, false, "isIncome is a boolean")
-    eq(T_dump(MonthlyExpenseSheetDisplay.getMonths()), EXPECTED, "records the sheet shows")
+    eq(T_dump(received.months), EXPECTED, "MP-020 MP-021 records after the stream")
+    eq(received.months[1308].types["other|Delivery Costs (2.5%)-"].isIncome, false, "MP-020 isIncome is a boolean")
+    eq(T_dump(MonthlyExpenseSheetDisplay.getMonths()), EXPECTED, "MP-022 records the sheet shows")
     """)
     assert not m.stream, "stream not read to the end: %s" % m.stream
     # nothing recorded: an empty answer is fine too
     m.run(r"""
     MESDataEvent.new(1, {}):writeStream(6, T.serverConnection)
     local empty = MESDataEvent.emptyNew(); empty:readStream(6, T.serverConnection)
-    eq(next(empty.months), nil, "months of an empty answer")
+    eq(next(empty.months), nil, "MP-012 months of an empty answer")
     eq(next(MonthlyExpenseSheetDisplay.getMonths()), nil, "the sheet after an empty answer")
     """)
     assert not m.stream, m.stream
@@ -996,20 +1041,20 @@ def data_event_only_for_own_farm_on_client():
     local D = MonthlyExpenseSheetDisplay
     local mine = {[1308] = {year = 13, period = 8, types = {}, entries = {}}}
     MESDataEvent.new(2, {[1307] = {year = 13, period = 7, types = {}, entries = {}}}):run(T.serverConnection)
-    eq(next(D.getMonths()), nil, "another farm's records")
+    eq(next(D.getMonths()), nil, "MP-022 another farm's records")
     MESDataEvent.new(1, mine):run(T.serverConnection)
-    eq(D.getMonths(), mine, "the own farm's records")
+    eq(D.getMonths(), mine, "MP-022 the own farm's records")
     MESDataEvent.new(1, {}):run(T_connection(false, 7))       -- not from the server: ignored
-    eq(D.getMonths(), mine, "records after an event that did not come from the server")
+    eq(D.getMonths(), mine, "MP-022 records after an event that did not come from the server")
     T_listener():loadMap("map.i3d")                           -- next map: the old copy is gone
-    eq(next(D.getMonths()), nil, "records after loading another map")
+    eq(next(D.getMonths()), nil, "MP-024 records after loading another map")
     """)
     # the server shows its own records, never a received copy
     s = Mod()
     s.run(r"""
     T_money(-5, 1, MoneyType.FUEL)
     MESDataEvent.new(1, {}):run(T_connection(false, 7))
-    eq(MonthlyExpenseSheetDisplay.getMonths(), MonthlyExpenseSheet.farms[1], "months on the server")
+    eq(MonthlyExpenseSheetDisplay.getMonths(), MonthlyExpenseSheet.farms[1], "MP-030 months on the server")
     g_currentMission.playerFarmId = 2
     eq(next(MonthlyExpenseSheetDisplay.getMonths()), nil, "months of a farm without records")
     """)
@@ -1022,30 +1067,30 @@ def client_requests_data_when_opening():
     c.run(r"""
     local l, D, sent = T_listener(), MonthlyExpenseSheetDisplay, T.serverConnection.sent
     g_currentMission.playerFarmId = 2
-    l:update(20000); eq(#sent, 0, "requests while the sheet is closed")
+    l:update(20000); eq(#sent, 0, "MP-010 requests while the sheet is closed")
     D.open()
-    eq(#sent, 1, "requests when opening"); eq(getmetatable(sent[1]).__index, MESRequestEvent, "class of the request")
-    eq(sent[1].farmId, 2, "farm of the request")
-    T_draw(); assert(T_has("Loading from server..."), "no loading text while waiting")
+    eq(#sent, 1, "MP-010 requests when opening"); eq(getmetatable(sent[1]).__index, MESRequestEvent, "MP-010 class of the request")
+    eq(sent[1].farmId, 2, "MP-010 farm of the request")
+    T_draw(); assert(T_has("Loading from server..."), "MP-023 no loading text while waiting")
     assert(T_has("Nothing recorded yet. Every money change from now on will show up here."), "no empty text")
-    l:update(9999); eq(#sent, 1, "requests before the interval is over")
-    l:update(2);    eq(#sent, 2, "requests after 10 s")
-    l:update(5000); eq(#sent, 2, "requests in the next interval")
+    l:update(9999); eq(#sent, 1, "MP-010 requests before the interval is over")
+    l:update(2);    eq(#sent, 2, "MP-010 requests after 10 s")
+    l:update(5000); eq(#sent, 2, "MP-010 requests in the next interval")
 
     local month = {year = 13, period = 8, types = {}, entries = {}}
     MonthlyExpenseSheet.getType(month, "purchaseFuel", "finance_purchaseFuel", false).amount = -450
     MESDataEvent.new(2, {[1308] = month}):run(T.serverConnection)
     T_draw()
-    assert(not T_has("Loading from server..."), "loading text after the answer")
-    assert(T_has("Fuel") and T_has("- $450"), "the received category is not drawn")
-    D.close(); l:update(20000); eq(#sent, 2, "requests after closing")
+    assert(not T_has("Loading from server..."), "MP-023 loading text after the answer")
+    assert(T_has("Fuel") and T_has("- $450"), "MP-022 the received category is not drawn")
+    D.close(); l:update(20000); eq(#sent, 2, "MP-010 requests after closing")
     """)
     # the server never asks
     s = Mod()
     s.run(r"""
     MonthlyExpenseSheetDisplay.open(); T_listener():update(20000)
-    eq(#T.serverConnection.sent, 0, "requests on the server")
-    T_draw(); assert(not T_has("Loading from server..."), "loading text on the server")
+    eq(#T.serverConnection.sent, 0, "MP-010 requests on the server")
+    T_draw(); assert(not T_has("Loading from server..."), "MP-023 loading text on the server")
     """)
 
 
@@ -1060,16 +1105,16 @@ def totals_and_category_order():
     R(1, -1000, "other", "d", 13, 8, 1, 3, 0); R(1, 50, "other", "e", 13, 8, 1, 4, 0); R(1, 2500, "other", "f", 13, 8, 1, 5, 0)
     local month = MonthlyExpenseSheet.farms[1][1308]
     local expenses, income = D.getTotals(month)
-    eq(expenses, -1700, "expenses"); eq(income, 2550, "income")
-    local e0, i0 = D.getTotals(nil); eq(e0 + i0, 0, "totals without a month")
+    eq(expenses, -1700, "SHEET-040 expenses"); eq(income, 2550, "SHEET-040 income")
+    local e0, i0 = D.getTotals(nil); eq(e0 + i0, 0, "SHEET-040 totals without a month")
 
     local titles = {}
     for _, t in ipairs(D.getCategories(month, false)) do table.insert(titles, t.title) end
-    eq(table.concat(titles, ","), "d,b,c,a", "expense categories")
+    eq(table.concat(titles, ","), "d,b,c,a", "SHEET-030 expense categories")
     titles = {}
     for _, t in ipairs(D.getCategories(month, true)) do table.insert(titles, t.title) end
-    eq(table.concat(titles, ","), "f,e", "income categories")
-    eq(#D.getCategories(nil, false), 0, "categories without a month")
+    eq(table.concat(titles, ","), "f,e", "SHEET-030 income categories")
+    eq(#D.getCategories(nil, false), 0, "SHEET-030 categories without a month")
     """)
 
 
@@ -1079,16 +1124,16 @@ def money_and_month_formatting():
     m = Mod()
     m.run(r"""
     local D = MonthlyExpenseSheetDisplay
-    eq(D.formatMoney(-1234.5), "$1235", "the game's formatter gets the rounded absolute amount")
-    eq(D.getMonthName(1, false), "March", "the game's month name"); eq(D.getMonthName(12, true), "Feb", "short name")
+    eq(D.formatMoney(-1234.5), "$1235", "SHEET-060 the game's formatter gets the rounded absolute amount")
+    eq(D.getMonthName(1, false), "March", "SHEET-024 the game's month name"); eq(D.getMonthName(12, true), "Feb", "SHEET-024 short name")
     g_i18n.formatMoney = nil; g_i18n.formatPeriod = nil
-    eq(D.formatMoney(0), "0 $", "0"); eq(D.formatMoney(999.4), "999 $", "999.4"); eq(D.formatMoney(999.5), "1,000 $", "999.5")
-    eq(D.formatMoney(-123456), "123,456 $", "-123456"); eq(D.formatMoney(1234567.2), "1,234,567 $", "1234567.2")
-    eq(D.formatMoney(-12), "12 $", "-12")
-    eq(D.getMonthName(8, false), "October", "fallback name"); eq(D.getMonthName(8, true), "Oct", "short fallback name")
-    eq(D.getMonthName(13, false), "?", "period out of range"); eq(D.getMonthName(nil, true), "?", "no period")
+    eq(D.formatMoney(0), "0 $", "SHEET-060 0"); eq(D.formatMoney(999.4), "999 $", "SHEET-060 999.4"); eq(D.formatMoney(999.5), "1,000 $", "SHEET-060 999.5")
+    eq(D.formatMoney(-123456), "123,456 $", "SHEET-060 -123456"); eq(D.formatMoney(1234567.2), "1,234,567 $", "SHEET-060 1234567.2")
+    eq(D.formatMoney(-12), "12 $", "SHEET-060 -12")
+    eq(D.getMonthName(8, false), "October", "SHEET-024 fallback name"); eq(D.getMonthName(8, true), "Oct", "SHEET-024 short fallback name")
+    eq(D.getMonthName(13, false), "?", "SHEET-024 period out of range"); eq(D.getMonthName(nil, true), "?", "SHEET-024 no period")
     g_i18n.formatPeriod = function() return "" end
-    eq(D.getMonthName(1, true), "Mar", "fallback when the game gives no name")
+    eq(D.getMonthName(1, true), "Mar", "SHEET-024 fallback when the game gives no name")
     """)
 
 
@@ -1099,29 +1144,32 @@ def open_close_and_input_context():
     m.run(r"""
     local l, D = T_listener(), MonthlyExpenseSheetDisplay
     PlayerInputComponent.registerGlobalPlayerActionEvents({})
-    eq(T_draw(), 0, "texts drawn while closed")
+    eq(T_draw(), 0, "SHEET-016 texts drawn while closed")
     T_press("MES_TOGGLE_SHEET")                                -- Left Alt + M
-    eq(T.context, "MES_SHEET", "input context"); eq(T.cursor, true, "mouse cursor")
+    eq(T.context, "MES_SHEET", "SHEET-010 SHEET-012 input context"); eq(T.cursor, true, "SHEET-012 mouse cursor")
     for _, action in ipairs({"MENU_BACK", "MES_TOGGLE_SHEET", "PREV", "NEXT", "UD", "LR"}) do
-        assert(T.events.MES_SHEET[action] ~= nil, action .. " is not registered while the sheet is open")
+        assert(T.events.MES_SHEET[action] ~= nil, "SHEET-012 " .. action .. " is not registered while the sheet is open")
+        eq(T.hidden["MES_SHEET:" .. action], true, "SHEET-015 key help of " .. action)
     end
-    assert(T_draw() > 20 and T.rects > 5, "the open sheet draws nothing")
-    assert(T_has("MONTHLY EXPENSE SHEET"), "title"); assert(T_has("Farm One   |   Year 13"), "farm name and year")
-    D.open(); eq(T.context, "MES_SHEET", "context after opening twice")
+    eq(T_count(T.events.MES_SHEET), 6, "SHEET-012 actions in the sheet's context")
+    eq(T.hidden["PLAYER:MES_TOGGLE_SHEET"], true, "SHEET-015 key help of the toggle action")
+    assert(T_draw() > 20 and T.rects > 5, "SHEET-010 the open sheet draws nothing")
+    assert(T_has("MONTHLY EXPENSE SHEET"), "SHEET-020 title"); assert(T_has("Farm One   |   Year 13"), "SHEET-020 farm name and year")
+    D.open(); eq(T.context, "MES_SHEET", "SHEET-016 context after opening twice")
     T_press("MES_TOGGLE_SHEET")                                -- the same key closes
-    eq(T.context, "PLAYER", "input context after closing"); eq(T.cursor, false, "mouse cursor after closing")
-    eq(T_draw(), 0, "texts drawn after closing")
-    D.close(); eq(T.context, "PLAYER", "context after closing twice")
+    eq(T.context, "PLAYER", "SHEET-010 SHEET-012 input context after closing"); eq(T.cursor, false, "SHEET-012 mouse cursor after closing")
+    eq(T_draw(), 0, "SHEET-016 texts drawn after closing")
+    D.close(); eq(T.context, "PLAYER", "SHEET-016 context after closing twice")
 
     T_press("MES_TOGGLE_SHEET"); T_press("MENU_BACK")          -- Esc closes
-    eq(T.context, "PLAYER", "input context after Esc")
+    eq(T.context, "PLAYER", "SHEET-011 input context after Esc")
 
     -- not over a menu: does not open, and closes when a menu comes up
     g_gui.visible = true; D.toggle()
-    eq(T.context, "PLAYER", "opened over a menu")
-    g_gui.visible = false; D.toggle(); l:update(16); eq(T.context, "MES_SHEET", "open without a menu")
+    eq(T.context, "PLAYER", "SHEET-013 opened over a menu")
+    g_gui.visible = false; D.toggle(); l:update(16); eq(T.context, "MES_SHEET", "SHEET-013 open without a menu")
     g_gui.visible = true; l:update(16)
-    eq(T.context, "PLAYER", "still open under a menu"); eq(T_draw(), 0, "texts drawn under a menu")
+    eq(T.context, "PLAYER", "SHEET-013 still open under a menu"); eq(T_draw(), 0, "SHEET-013 texts drawn under a menu")
     """)
 
 
@@ -1137,37 +1185,44 @@ def draw_rows_totals_and_details():
     T_at(13, 8, 4, 12, 0); T_money(-1000.4, 1, MoneyType.WAGES)
     MonthlyExpenseSheetDisplay.open()
     T_draw()
-    assert(T_has("OCTOBER  -  Year 13"), "month heading")
-    assert(T_has("SEP") and T_has("OCT"), "month tabs"); assert(T_has("EXPENSES") and T_has("INCOME"), "side tabs")
+    assert(T_has("OCTOBER  -  Year 13"), "SHEET-023 month heading")
+    assert(T_has("SEP") and T_has("OCT"), "SHEET-021 month tabs"); assert(T_has("EXPENSES") and T_has("INCOME"), "SHEET-023 side tabs")
     for _, text in ipairs({"Category", "Charges", "Amount", "Last month", "TOTAL EXPENSES", "TOTAL INCOME", "Net for month",
                            "Date / time", "ESC", "Close", "Q / E", "Prev / Next month", "Select category", "Expenses / Income"}) do
-        assert(T_has(text), "not drawn: " .. text)
+        assert(T_has(text), "SHEET-030 SHEET-074 not drawn: " .. text)
     end
     -- rows: Wages (1,600 in 3 charges, 200 last month) above Fuel (1,000 in 1, nothing last month)
     local wages, fuel = T_find("Wages"), T_find("Fuel")
-    assert(wages ~= nil and fuel ~= nil, "category rows"); assert(wages.y > fuel.y, "the bigger category is not on top")
-    eq(wages.bold, true, "the selected row is bold"); eq(fuel.bold, false, "other rows are not bold")
-    assert(T_has("- $1600") and T_has("- $1000") and T_has("3") and T_has("1"), "amounts and charges of the rows")
-    assert(T_has("$200") and T_has("$0"), "last month's amounts")
-    assert(T_has("- $2600"), "total expenses"); assert(T_has("+ $0"), "total income")
+    assert(wages ~= nil and fuel ~= nil, "category rows"); assert(wages.y > fuel.y, "SHEET-030 the bigger category is not on top")
+    eq(wages.bold, true, "SHEET-014 SHEET-033 the selected row is bold"); eq(fuel.bold, false, "SHEET-033 other rows are not bold")
+    assert(T_has("- $1600") and T_has("- $1000") and T_has("3") and T_has("1"), "SHEET-031 amounts and charges of the rows")
+    assert(T_has("$200") and T_has("$0"), "SHEET-031 last month's amounts")
+    eq(T_red(T_find("- $1600")), 1, "SHEET-031 expense amounts are orange")
+    assert(T_has("- $2600"), "SHEET-040 total expenses"); assert(T_has("+ $0"), "SHEET-040 total income")
+    local totals = T_findAll("- $2600")                       -- total expenses, then the net
+    eq(#totals, 2, "SHEET-040 total expenses and net"); eq(T_red(totals[1]), 1, "SHEET-040 total expenses are orange")
+    eq(T_red(totals[2]), 0.9, "SHEET-040 a negative net is red")
+    eq(T_red(T_find("+ $0")), 0.55, "SHEET-040 total income is green")
     -- details of the selected category, newest first, merged charges marked
-    assert(T_has("DETAILS: Wages"), "details title")
+    assert(T_has("DETAILS: Wages"), "SHEET-050 details title")
     local newest, merged = T_find("Oct 4   12:00"), T_find("Oct 3   09:30   (x2)")
-    assert(newest ~= nil and merged ~= nil, "detail rows"); assert(newest.y > merged.y, "newest charge is not on top")
-    assert(T_has("- $600"), "amount of the merged charge")
-    assert(not T_has("Oct 3   10:05"), "a charge of another category is in the details")
+    assert(newest ~= nil and merged ~= nil, "SHEET-050 detail rows"); assert(newest.y > merged.y, "SHEET-050 newest charge is not on top")
+    assert(T_has("- $600"), "SHEET-050 amount of the merged charge")
+    assert(not T_has("Oct 3   10:05"), "SHEET-050 a charge of another category is in the details")
 
     T_press("UD", -1)                                          -- down: Fuel
     T_draw()
-    assert(T_has("DETAILS: Fuel") and T_has("Oct 3   10:05"), "details of the second category")
+    assert(T_has("DETAILS: Fuel") and T_has("Oct 3   10:05"), "SHEET-071 details of the second category")
     T_press("LR", 1)                                           -- right: income, nothing there
     T_draw()
-    assert(T_has("Nothing recorded this month yet."), "empty side"); eq(T_starting("DETAILS: "), nil, "details of nothing")
+    assert(T_has("Nothing recorded this month yet."), "SHEET-034 SHEET-072 empty side"); eq(T_starting("DETAILS: "), nil, "SHEET-050 details of nothing")
     T_money(4000, 1, MoneyType.SOLD_ANIMALS)
     T_draw()
-    assert(T_has("Sold Animals") and T_has("+ $4000") and T_has("+ $1400"), "income row and the month's net")
+    assert(T_has("Sold Animals") and T_has("+ $4000") and T_has("+ $1400"), "SHEET-040 income row and the month's net")
+    eq(T_red(T_find("+ $1400")), 0.55, "SHEET-040 a positive net is green")
+    eq(T_red(T_findAll("+ $4000")[1]), 0.55, "SHEET-031 income amounts are green")
     T_press("LR", -1)
-    eq(T_details(), "DETAILS: Wages", "back on the expenses side")
+    eq(T_details(), "DETAILS: Wages", "SHEET-072 back on the expenses side")
     """)
 
 
@@ -1179,23 +1234,23 @@ def change_month_keys():
     local R = MonthlyExpenseSheet.record
     R(1, -1, "other", "x", 13, 4, 1, 0, 0); R(1, -1, "other", "x", 13, 6, 1, 0, 0); R(1, -1, "other", "x", 13, 7, 1, 0, 0)
     MonthlyExpenseSheetDisplay.open()                          -- October: nothing recorded yet
-    eq(T_heading(), "OCTOBER  -  Year 13", "month when opening"); assert(T_has("Nothing recorded this month yet."), "empty month")
-    T_press("PREV"); eq(T_heading(), "SEPTEMBER  -  Year 13", "previous from the empty current month")
-    T_press("PREV"); eq(T_heading(), "AUGUST  -  Year 13", "previous")
-    T_press("PREV"); eq(T_heading(), "JUNE  -  Year 13", "previous skips months without records")
-    T_press("PREV"); eq(T_heading(), "JUNE  -  Year 13", "previous at the oldest month")
-    T_press("NEXT"); eq(T_heading(), "AUGUST  -  Year 13", "next")
-    T_press("NEXT"); T_press("NEXT"); eq(T_heading(), "SEPTEMBER  -  Year 13", "next at the newest month")
+    eq(T_heading(), "OCTOBER  -  Year 13", "SHEET-014 month when opening"); assert(T_has("Nothing recorded this month yet."), "SHEET-034 empty month")
+    T_press("PREV"); eq(T_heading(), "SEPTEMBER  -  Year 13", "SHEET-070 previous from the empty current month")
+    T_press("PREV"); eq(T_heading(), "AUGUST  -  Year 13", "SHEET-070 previous")
+    T_press("PREV"); eq(T_heading(), "JUNE  -  Year 13", "SHEET-070 previous skips months without records")
+    T_press("PREV"); eq(T_heading(), "JUNE  -  Year 13", "SHEET-070 previous at the oldest month")
+    T_press("NEXT"); eq(T_heading(), "AUGUST  -  Year 13", "SHEET-070 next")
+    T_press("NEXT"); T_press("NEXT"); eq(T_heading(), "SEPTEMBER  -  Year 13", "SHEET-070 next at the newest month")
 
-    -- an empty month between recorded ones (reached by its tab): steps to its neighbours
+    -- an empty month between recorded ones (reached by its tab): steps to its neighbors
     MonthlyExpenseSheetDisplay.close(); T_at(13, 5, 1, 0, 0); MonthlyExpenseSheetDisplay.open()
-    T_press("NEXT"); eq(T_heading(), "AUGUST  -  Year 13", "next from an empty month in between")
+    T_press("NEXT"); eq(T_heading(), "AUGUST  -  Year 13", "SHEET-070 next from an empty month in between")
     MonthlyExpenseSheetDisplay.close(); MonthlyExpenseSheetDisplay.open()
-    T_press("PREV"); eq(T_heading(), "JUNE  -  Year 13", "previous from an empty month in between")
+    T_press("PREV"); eq(T_heading(), "JUNE  -  Year 13", "SHEET-070 previous from an empty month in between")
 
     -- no records at all: nothing to step to
     g_currentMission.playerFarmId = 2
-    T_press("PREV"); T_press("NEXT"); eq(T_heading(), "JUNE  -  Year 13", "month without any records")
+    T_press("PREV"); T_press("NEXT"); eq(T_heading(), "JUNE  -  Year 13", "SHEET-070 month without any records")
     """)
 
 
@@ -1207,12 +1262,12 @@ def change_month_next_from_empty_current_month():
     local R = MonthlyExpenseSheet.record
     R(1, -1, "other", "x", 13, 4, 1, 0, 0); R(1, -1, "other", "x", 13, 6, 1, 0, 0); R(1, -1, "other", "x", 13, 7, 1, 0, 0)
     MonthlyExpenseSheetDisplay.open()                          -- October, nothing recorded yet
-    T_press("NEXT"); eq(T_heading(), "SEPTEMBER  -  Year 13", "next from the empty current month")
-    T_press("NEXT"); eq(T_heading(), "SEPTEMBER  -  Year 13", "next again")
-    T_press("PREV"); eq(T_heading(), "AUGUST  -  Year 13", "previous after that")
+    T_press("NEXT"); eq(T_heading(), "SEPTEMBER  -  Year 13", "SHEET-070 next from the empty current month")
+    T_press("NEXT"); eq(T_heading(), "SEPTEMBER  -  Year 13", "SHEET-070 next again")
+    T_press("PREV"); eq(T_heading(), "AUGUST  -  Year 13", "SHEET-070 previous after that")
     -- the same with the right arrow of the month tabs
     MonthlyExpenseSheetDisplay.close(); MonthlyExpenseSheetDisplay.open()
-    T_draw(); T_click(">"); eq(T_heading(), "SEPTEMBER  -  Year 13", "right arrow from the empty current month")
+    T_draw(); T_click(">"); eq(T_heading(), "SEPTEMBER  -  Year 13", "SHEET-022 SHEET-070 right arrow from the empty current month")
     """)
 
 
@@ -1231,11 +1286,15 @@ def month_tabs_window():
         for _, name in ipairs(short) do if T_has(name) then table.insert(shown, name) end end
         return table.concat(shown, " ")
     end
-    eq(tabs(), "JUL AUG SEP OCT NOV DEC", "tabs at the newest month")
+    eq(tabs(), "JUL AUG SEP OCT NOV DEC", "SHEET-021 tabs at the newest month")
+    eq(T_red(T_find("DEC")), 0.08, "SHEET-021 the selected tab is highlighted"); eq(T_red(T_find("NOV")), 0.92, "SHEET-021 other tabs")
+    eq(T_red(T_find("<")), 0.92, "SHEET-022 < with hidden tabs on the left"); eq(T_red(T_find(">")), 0.59, "SHEET-022 > dimmed at the newest")
     for _ = 1, 4 do T_press("PREV") end
-    eq(tabs(), "JUN JUL AUG SEP OCT NOV", "tabs around August"); eq(T_heading(), "AUGUST  -  Year 13", "selected month")
+    eq(tabs(), "JUN JUL AUG SEP OCT NOV", "SHEET-021 tabs around August"); eq(T_heading(), "AUGUST  -  Year 13", "SHEET-021 selected month")
+    eq(T_red(T_find("<")), 0.92, "SHEET-022 < with tabs hidden on both sides"); eq(T_red(T_find(">")), 0.92, "SHEET-022 > with tabs hidden on both sides")
     for _ = 1, 9 do T_press("PREV") end
-    eq(tabs(), "MAR APR MAY JUN JUL AUG", "tabs at the oldest month")
+    eq(tabs(), "MAR APR MAY JUN JUL AUG", "SHEET-021 tabs at the oldest month")
+    eq(T_red(T_find("<")), 0.59, "SHEET-022 < dimmed at the oldest"); eq(T_red(T_find(">")), 0.92, "SHEET-022 > with hidden tabs on the right")
     """)
 
 
@@ -1256,22 +1315,35 @@ def category_selection_and_scrolling():
         return n, first, last
     end
     local n, first, last = rows()
-    eq(n, 14, "rows shown"); eq(first, "Cat 20", "first row"); eq(last, "Cat 07", "last row")
-    eq(T_starting("DETAILS: "), "DETAILS: Cat 20", "selected at the start")
+    eq(n, 14, "SHEET-033 rows shown"); eq(first, "Cat 20", "SHEET-033 first row"); eq(last, "Cat 07", "SHEET-033 last row")
+    eq(T_scrollBars(), 2, "SHEET-033 scroll bar and its thumb with 20 categories")
+    eq(T_starting("DETAILS: "), "DETAILS: Cat 20", "SHEET-014 selected at the start")
     for _ = 1, 13 do T_press("UD", -1) end                      -- down to the last visible row: no scrolling yet
-    n, first, last = rows(); eq(first, "Cat 20", "first row at row 14"); eq(T_starting("DETAILS: "), "DETAILS: Cat 07", "row 14")
+    n, first, last = rows(); eq(first, "Cat 20", "SHEET-033 first row at row 14"); eq(T_starting("DETAILS: "), "DETAILS: Cat 07", "SHEET-071 row 14")
     T_press("UD", -1)
-    n, first, last = rows(); eq(n, 14, "rows after scrolling"); eq(first, "Cat 19", "first row after scrolling"); eq(last, "Cat 06", "last row after scrolling")
+    n, first, last = rows(); eq(n, 14, "SHEET-033 rows after scrolling"); eq(first, "Cat 19", "SHEET-033 first row after scrolling"); eq(last, "Cat 06", "SHEET-033 last row after scrolling")
     for _ = 1, 50 do T_press("UD", -1) end                      -- stops at the last category
-    n, first, last = rows(); eq(first, "Cat 14", "first row at the end"); eq(last, "Cat 01", "last row at the end")
-    eq(T_starting("DETAILS: "), "DETAILS: Cat 01", "selected at the end")
+    n, first, last = rows(); eq(first, "Cat 14", "SHEET-033 first row at the end"); eq(last, "Cat 01", "SHEET-033 last row at the end")
+    eq(T_starting("DETAILS: "), "DETAILS: Cat 01", "SHEET-071 selected at the end")
     for _ = 1, 50 do T_press("UD", 1) end                       -- and back up to the first
-    n, first, last = rows(); eq(first, "Cat 20", "first row back at the top"); eq(T_starting("DETAILS: "), "DETAILS: Cat 20", "selected at the top")
+    n, first, last = rows(); eq(first, "Cat 20", "SHEET-033 first row back at the top"); eq(T_starting("DETAILS: "), "DETAILS: Cat 20", "SHEET-071 selected at the top")
 
     -- changing the side or the month starts at the top again
     for _ = 1, 16 do T_press("UD", -1) end
     T_press("LR", 1); T_press("LR", -1)
-    n, first = rows(); eq(first, "Cat 20", "first row after switching sides"); eq(T_starting("DETAILS: "), "DETAILS: Cat 20", "selected after switching sides")
+    n, first = rows(); eq(first, "Cat 20", "SHEET-073 first row after switching sides"); eq(T_starting("DETAILS: "), "DETAILS: Cat 20", "SHEET-073 selected after switching sides")
+
+    -- opening again starts on the expenses side at the top, wherever the sheet was closed
+    for _ = 1, 16 do T_press("UD", -1) end
+    MonthlyExpenseSheetDisplay.close(); MonthlyExpenseSheetDisplay.open()
+    n, first = rows(); eq(first, "Cat 20", "SHEET-014 first row after opening again"); eq(T_details(), "DETAILS: Cat 20", "SHEET-014 selected after opening again")
+    T_press("LR", 1); MonthlyExpenseSheetDisplay.close(); MonthlyExpenseSheetDisplay.open()
+    eq(T_details(), "DETAILS: Cat 20", "SHEET-014 expenses side after opening again")
+
+    -- 14 categories fit: no scroll bar
+    g_currentMission.playerFarmId = 2
+    for i = 1, 14 do MonthlyExpenseSheet.record(2, -i, "other", "Few " .. i, 13, 8, 1, i, 0) end
+    T_draw(); eq(T_scrollBars(), 0, "SHEET-033 no scroll bar when every category fits")
     """)
 
 
@@ -1287,23 +1359,24 @@ def mouse_clicks_hit_what_is_drawn():
     T_money(5000, 1, MoneyType.SOLD_ANIMALS)
 
     T_draw(); l:mouseEvent(0.5, 0.5, true, false, Input.MOUSE_BUTTON_LEFT)   -- closed: nothing happens
+    eq(T.context, "PLAYER", "SHEET-080 a click while closed opens nothing")
     MonthlyExpenseSheetDisplay.open()
-    eq(T_details(), "DETAILS: Fuel", "selected at the start")
-    T_click("Wages");           eq(T_details(), "DETAILS: Wages", "click on the second row")
-    T_click("Other");           eq(T_details(), "DETAILS: Other", "click on the third row")
+    eq(T_details(), "DETAILS: Fuel", "SHEET-014 selected at the start")
+    T_click("Wages");           eq(T_details(), "DETAILS: Wages", "SHEET-080 click on the second row")
+    T_click("Other");           eq(T_details(), "DETAILS: Other", "SHEET-080 click on the third row")
     local row = T_find("Fuel")
     l:mouseEvent(row.x, row.y, false, true, Input.MOUSE_BUTTON_LEFT)         -- button released: no click
-    eq(T_details(), "DETAILS: Other", "after releasing the button over a row")
+    eq(T_details(), "DETAILS: Other", "SHEET-080 after releasing the button over a row")
     l:mouseEvent(0.01, 0.01, true, false, Input.MOUSE_BUTTON_LEFT)           -- outside the panel
     l:mouseEvent(0.5, 0.2, true, false, Input.MOUSE_BUTTON_LEFT)             -- on the panel, on nothing
-    eq(T_details(), "DETAILS: Other", "after clicks on nothing"); eq(T.context, "MES_SHEET", "still open")
+    eq(T_details(), "DETAILS: Other", "SHEET-080 after clicks on nothing"); eq(T.context, "MES_SHEET", "SHEET-080 still open")
 
-    T_click("INCOME");   eq(T_details(), "DETAILS: Sold Animals", "click on INCOME")
-    T_click("EXPENSES"); eq(T_details(), "DETAILS: Fuel", "click on EXPENSES")
-    T_click("AUG");      eq(T_heading(), "AUGUST  -  Year 13", "click on a month tab")
-    T_click(">");        eq(T_heading(), "SEPTEMBER  -  Year 13", "click on the right arrow")
-    T_click("<"); T_click("<"); eq(T_heading(), "AUGUST  -  Year 13", "clicks on the left arrow")
-    T_click("OCT");      eq(T_heading(), "OCTOBER  -  Year 13", "click on another month tab")
+    T_click("INCOME");   eq(T_details(), "DETAILS: Sold Animals", "SHEET-080 click on INCOME")
+    T_click("EXPENSES"); eq(T_details(), "DETAILS: Fuel", "SHEET-080 click on EXPENSES")
+    T_click("AUG");      eq(T_heading(), "AUGUST  -  Year 13", "SHEET-080 click on a month tab")
+    T_click(">");        eq(T_heading(), "SEPTEMBER  -  Year 13", "SHEET-022 SHEET-080 click on the right arrow")
+    T_click("<"); T_click("<"); eq(T_heading(), "AUGUST  -  Year 13", "SHEET-022 SHEET-080 clicks on the left arrow")
+    T_click("OCT");      eq(T_heading(), "OCTOBER  -  Year 13", "SHEET-080 click on another month tab")
     """)
 
 
@@ -1327,26 +1400,210 @@ def mouse_wheel_scrolls_list_or_details():
         T_draw(); local t = T_find(over)
         l:mouseEvent(t.x, t.y, true, false, button)
     end
-    eq(shown(), 19, "charges shown"); assert(T_has("Oct 2   00:24") and T_has("Oct 1   06:06"), "newest 19 charges")
-    assert(not T_has("Oct 1   05:05"), "a 20th charge is shown")
+    eq(shown(), 19, "SHEET-051 charges shown"); assert(T_has("Oct 2   00:24") and T_has("Oct 1   06:06"), "SHEET-051 newest 19 charges")
+    assert(not T_has("Oct 1   05:05"), "SHEET-051 a 20th charge is shown")
+    eq(T_scrollBars(), 2, "SHEET-051 scroll bar and its thumb with 25 charges")
     wheel("Date / time", Input.MOUSE_BUTTON_WHEEL_DOWN)
-    eq(shown(), 19, "charges shown after scrolling"); assert(not T_has("Oct 1   22:22") and T_has("Oct 1   21:21"), "top after one step")
-    assert(T_has("Oct 1   03:03") and not T_has("Oct 1   02:02"), "bottom after one step")
-    eq(T_starting("DETAILS: "), "DETAILS: Fuel", "selection after scrolling the details")
+    eq(shown(), 19, "SHEET-081 charges shown after scrolling"); assert(not T_has("Oct 1   22:22") and T_has("Oct 1   21:21"), "SHEET-081 top after one step")
+    assert(T_has("Oct 1   03:03") and not T_has("Oct 1   02:02"), "SHEET-081 bottom after one step")
+    eq(T_starting("DETAILS: "), "DETAILS: Fuel", "SHEET-081 selection after scrolling the details")
     for _ = 1, 10 do wheel("Date / time", Input.MOUSE_BUTTON_WHEEL_DOWN) end
-    eq(shown(), 19, "charges shown at the end"); assert(T_has("Oct 1   00:00") and T_has("Oct 1   18:18"), "oldest 19 charges")
-    assert(not T_has("Oct 1   19:19"), "scrolled past the end")
+    eq(shown(), 19, "SHEET-081 charges shown at the end"); assert(T_has("Oct 1   00:00") and T_has("Oct 1   18:18"), "SHEET-081 oldest 19 charges")
+    assert(not T_has("Oct 1   19:19"), "SHEET-081 scrolled past the end")
     for _ = 1, 10 do wheel("Date / time", Input.MOUSE_BUTTON_WHEEL_UP) end
-    shown(); assert(T_has("Oct 2   00:24"), "back at the newest charge")
+    shown(); assert(T_has("Oct 2   00:24"), "SHEET-081 back at the newest charge")
 
     -- over the category list: the wheel moves the selection, and the details start at the top again
     wheel("Date / time", Input.MOUSE_BUTTON_WHEEL_DOWN)
     wheel("Category", Input.MOUSE_BUTTON_WHEEL_DOWN)
-    eq(T_details(), "DETAILS: Wages", "wheel down over the list"); eq(shown(), 1, "charges of the other category")
+    eq(T_details(), "DETAILS: Wages", "SHEET-081 wheel down over the list"); eq(shown(), 1, "SHEET-081 charges of the other category")
+    eq(T_scrollBars(), 0, "SHEET-051 no scroll bar when every charge fits")
     wheel("Category", Input.MOUSE_BUTTON_WHEEL_UP)
-    eq(T_details(), "DETAILS: Fuel", "wheel up over the list"); assert(T_has("Oct 2   00:24"), "details start at the top")
+    eq(T_details(), "DETAILS: Fuel", "SHEET-081 wheel up over the list"); assert(T_has("Oct 2   00:24"), "SHEET-071 details start at the top")
     wheel("Category", Input.MOUSE_BUTTON_WHEEL_UP)
-    eq(T_details(), "DETAILS: Fuel", "wheel up at the first category")
+    eq(T_details(), "DETAILS: Fuel", "SHEET-081 wheel up at the first category")
+    """)
+
+
+# ================================================================ 5. spec coverage: requirements the tests above don't reach
+@test
+def record_merge_window():
+    """a charge merges with the same category in the same day and hour, looking back over the newest 21 charges at most
+    and stopping at a charge of another hour"""
+    m = Mod()
+    m.run(r"""
+    local R = MonthlyExpenseSheet.record
+    R(1, -1, "other", "first", 13, 8, 1, 5, 0)
+    for i = 1, 20 do R(1, -1, "other", "t" .. i, 13, 8, 1, 5, i) end
+    R(1, -2, "other", "first", 13, 8, 1, 5, 30)               -- "first" is the 21st newest charge: merged
+    local month = MonthlyExpenseSheet.farms[1][1308]
+    eq(#month.entries, 21, "REC-032 a charge 21st from the end is merged into")
+    eq(month.entries[1].amount, -3, "REC-032 merged amount"); eq(month.entries[1].count, 2, "REC-032 merged count")
+    eq(month.entries[1].minute, 30, "REC-032 minute of the latest change")
+    R(1, -1, "other", "t21", 13, 8, 1, 5, 31)
+    R(1, -4, "other", "first", 13, 8, 1, 5, 40)               -- now the 22nd: not looked at
+    eq(#month.entries, 23, "REC-032 a charge 22nd from the end is not merged into")
+    eq(month.entries[23].amount, -4, "REC-032 the new charge"); eq(month.entries[1].amount, -3, "REC-032 the old charge")
+
+    R(1, -5, "other", "first", 13, 8, 2, 5, 40)               -- same hour, next day
+    eq(#month.entries, 24, "REC-033 another day starts a new charge")
+    R(1, -1, "other", "a", 13, 8, 3, 7, 0); R(1, -1, "other", "b", 13, 8, 3, 8, 0); R(1, -1, "other", "a", 13, 8, 3, 7, 5)
+    eq(#month.entries, 27, "REC-032 the search stops at a charge of another hour")
+    eq(month.types["other|first-"].amount, -12, "REC-030 the category's total has every change")
+    eq(month.types["other|first-"].count, 4, "REC-030 the category's count has every change")
+    """)
+
+
+@test
+def category_animal_sale_by_message():
+    """an animal sale event without a husbandry: the animal type named in its message, or the game's money type"""
+    m = Mod()
+    m.run(r"""
+    AnimalSellEvent.run({message = "Excess animals sold - 5 GOAT", price = 300, farmId = 1})
+    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 300, "CAT-022 the animal type named in the message, case ignored")
+    AnimalSellEvent.run({message = "Excess animals sold - 5 llama", price = 70, farmId = 1})
+    eq(T_type(1, 1308, "soldAnimals", "finance_soldAnimals", true).amount, 70, "CAT-022 no animal named: the game's money type")
+    eq(MonthlyExpenseSheet.sellingAnimalType, nil, "CAT-051 marker after the sale")
+    """)
+
+
+@test
+def savegame_defaults_and_failures():
+    """missing values in the file load as defaults; a file that can't be written or read is reported in the log"""
+    path = "C:/savegame1/monthlyExpenseSheet.xml"
+    m = Mod(load_map=False)
+    m.disk[path] = ET.fromstring(
+        '<monthlyExpenseSheet><farm><month><type/><entry/><entry amount="5"/></month></farm></monthlyExpenseSheet>')
+    m.run(r"""
+    T_listener():loadMap("map.i3d")
+    eq(T_count(MonthlyExpenseSheet.farms), 1, "SAVE-022 farms loaded")
+    local month = (MonthlyExpenseSheet.farms[1] or {})[101]
+    assert(month ~= nil, "SAVE-022 farm 1, year 1, period 1 by default")
+    eq(month.year, 1, "SAVE-022 default year"); eq(month.period, 1, "SAVE-022 default period")
+    eq(T_count(month.types), 1, "SAVE-022 categories loaded")
+    local t = month.types["other|-"]
+    assert(t ~= nil, "SAVE-022 a category without values is other money, no title, an expense")
+    eq(t.statistic, "other", "SAVE-022 default statistic"); eq(t.title, "", "SAVE-022 default title")
+    eq(t.isIncome, false, "SAVE-022 default side"); eq(t.amount, 0, "SAVE-022 default amount"); eq(t.count, 0, "SAVE-022 default count")
+    local e1, e2 = month.entries[1], month.entries[2]
+    eq(#month.entries, 2, "SAVE-022 charges loaded")
+    eq(e1.typeKey, "other|-", "SAVE-022 a charge of amount 0 without its key is an expense")
+    eq(e1.day, 1, "SAVE-022 default day"); eq(e1.hour, 0, "SAVE-022 default hour"); eq(e1.minute, 0, "SAVE-022 default minute")
+    eq(e1.amount, 0, "SAVE-022 default charge amount"); eq(e1.count, 1, "SAVE-022 default charge count")
+    eq(e2.typeKey, "other|+", "SAVE-022 a positive charge without its key is income"); eq(e2.amount, 5, "SAVE-022 charge amount")
+    """)
+
+    w = Mod()
+    w.lua.globals().createXMLFile = lambda *args: 0
+    w.run(r"""
+    T_money(-5, 1, MoneyType.FUEL)
+    g_currentMission.missionInfo:saveToXMLFile()
+    eq(T.saveCalls, 1, "SAVE-024 the game's own save still runs")
+    eq(T.log[#T.log], "[MonthlyExpenseSheet] Could not write C:/savegame1/monthlyExpenseSheet.xml", "SAVE-024 log line when writing fails")
+    """)
+    assert not w.disk, "SAVE-024 a file was written: %s" % list(w.disk)
+
+    r = Mod(load_map=False)
+    r.disk[path] = ET.fromstring("<monthlyExpenseSheet/>")
+    r.lua.globals().loadXMLFile = lambda *args: 0
+    r.run(r"""
+    MonthlyExpenseSheet.farms = {junk = true}
+    T_listener():loadMap("map.i3d")
+    eq(T.log[#T.log], "[MonthlyExpenseSheet] Could not read C:/savegame1/monthlyExpenseSheet.xml", "SAVE-024 log line when reading fails")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "SAVE-024 records after a failed read")
+    """)
+
+
+@test
+def moddesc_package():
+    """what modDesc.xml declares: name, author, multiplayer, icon, descriptions, the one action and its default keys"""
+    assert MOD_DESC.findtext("title/en") == "Monthly Expense Sheet Pro Edition", "MOD-010 title"
+    assert MOD_DESC.findtext("author") == "DTM Mods, PropaineX", "MOD-010 author"
+    assert MOD_DESC.find("multiplayer").get("supported") == "true", "MOD-010 multiplayer"
+    icon = MOD_DESC.findtext("iconFilename")
+    assert icon == "icon_MonthlyExpenseSheet.dds" and os.path.isfile(os.path.join(PROJ, icon)), "MOD-010 icon %s" % icon
+    for lang in ("en", "de"):
+        assert (MOD_DESC.findtext("description/" + lang) or "").strip(), "MOD-010 no description in %s" % lang
+    assert ACTIONS == ["MES_TOGGLE_SHEET"], "MOD-012 actions %s" % ACTIONS
+    assert TEXTS["input_MES_TOGGLE_SHEET"] == "Open / close Monthly Expense Sheet", "MOD-012 name in the controls"
+    bindings = [(b.get("device"), b.get("input"))
+                for b in MOD_DESC.findall("inputBinding/actionBinding[@action='MES_TOGGLE_SHEET']/binding")]
+    assert bindings == [("KB_MOUSE_DEFAULT", "KEY_lalt KEY_m")], "MOD-012 default bindings %s" % bindings
+    empty = sorted(name for name, en in TEXTS.items() if not (en or "").strip())
+    assert not empty, "MOD-013 texts without English: %s" % empty
+
+
+@test
+def sheet_arrows_against_last_month():
+    """the arrow after a row: up / down against last month, red when bad and green when good, = when about equal"""
+    m = Mod()
+    m.run(r"""
+    local R = MonthlyExpenseSheet.record
+    -- September (last month) and October (this month)
+    R(1, -200, "other", "Up", 13, 7, 1, 0, 0);    R(1, -1600, "other", "Up", 13, 8, 1, 0, 0)
+    R(1, -1000, "other", "Down", 13, 7, 1, 1, 0); R(1, -500, "other", "Down", 13, 8, 1, 1, 0)
+    R(1, -300, "other", "Same", 13, 7, 1, 2, 0);  R(1, -300.2, "other", "Same", 13, 8, 1, 2, 0)
+    R(1, 100, "other", "More", 13, 7, 1, 3, 0);   R(1, 500, "other", "More", 13, 8, 1, 3, 0)
+    R(1, 900, "other", "Less", 13, 7, 1, 4, 0);   R(1, 100, "other", "Less", 13, 8, 1, 4, 0)
+    -- arrows are 7 stacked bars 2 high and 2 to 14 wide: narrow on top = up; their color tells good from bad
+    local function arrows()
+        T_draw()
+        local list, current = {}, nil
+        for _, r in ipairs(T.rectList) do
+            if math.abs(r.h - 2 / 1080) < 1e-9 and r.w <= 14 / 1920 + 1e-9 then
+                if current == nil or #current == 7 then current = {}; table.insert(list, current) end
+                table.insert(current, r)
+            end
+        end
+        local out = {}
+        for _, bars in ipairs(list) do
+            local isUp = math.abs(bars[1].w - 2 / 1920) < 1e-9
+            local red = math.floor(bars[1].r * 100 + 0.5) / 100
+            table.insert(out, (isUp and "up " or "down ") .. (red == 0.9 and "red" or red == 0.55 and "green" or tostring(red)))
+        end
+        return table.concat(out, ", ")
+    end
+    MonthlyExpenseSheetDisplay.open()
+    eq(arrows(), "up red, down green", "SHEET-032 expenses: more is red, less is green")
+    assert(T_has("="), "SHEET-032 = when within 0.5 of last month")
+    T_press("LR", 1)
+    eq(arrows(), "up green, down red", "SHEET-032 income: more is green, less is red")
+    assert(not T_has("="), "SHEET-032 no = on the income side")
+    """)
+
+
+@test
+def sheet_selection_after_fewer_categories():
+    """when the selected row is gone (fewer categories after new data), the last category is selected"""
+    m = Mod()
+    m.run(r"""
+    local R = MonthlyExpenseSheet.record
+    R(1, -300, "other", "A", 13, 8, 1, 0, 0); R(1, -200, "other", "B", 13, 8, 1, 1, 0); R(1, -100, "other", "C", 13, 8, 1, 2, 0)
+    MonthlyExpenseSheetDisplay.open()
+    T_press("UD", -1); T_press("UD", -1)
+    eq(T_details(), "DETAILS: C", "the third row is selected")
+    MonthlyExpenseSheet.farms[1][1308].types["other|C-"] = nil
+    eq(T_details(), "DETAILS: B", "SHEET-035 the last category after the selected one is gone")
+    T_press("UD", 1)
+    eq(T_details(), "DETAILS: A", "SHEET-035 the selection goes on from there")
+    """)
+
+
+@test
+def sheet_month_change_resets_selection():
+    """changing the month (key or tab) selects the first category again"""
+    m = Mod()
+    m.run(r"""
+    local R = MonthlyExpenseSheet.record
+    for _, period in ipairs({7, 8}) do
+        R(1, -300, "other", "A", 13, period, 1, 0, 0); R(1, -200, "other", "B", 13, period, 1, 1, 0)
+    end
+    MonthlyExpenseSheetDisplay.open()
+    T_press("UD", -1); eq(T_details(), "DETAILS: B", "the second row is selected")
+    T_press("PREV"); eq(T_heading(), "SEPTEMBER  -  Year 13", "previous month")
+    eq(T_details(), "DETAILS: A", "SHEET-073 first category after the month key")
+    T_press("UD", -1); T_click("OCT"); eq(T_heading(), "OCTOBER  -  Year 13", "month tab")
+    eq(T_details(), "DETAILS: A", "SHEET-073 first category after a month tab")
     """)
 
 
