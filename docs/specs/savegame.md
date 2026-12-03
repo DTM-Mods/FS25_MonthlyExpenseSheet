@@ -18,7 +18,7 @@ and reads them back when the savegame loads. Clients never read or write the fil
 - **SAVE-021** A savegame without the file starts with no records; a client never reads the file.
 - **SAVE-022** A missing value loads as its default: farm 1; year 1, period 1; statistic "other", no title, expense,
   amount 0, count 0; a charge without its category key is "other" money with no title on the side of its amount's
-  sign (it shows under Other), day 1 at 00:00, amount 0, count 1.
+  sign (it shows under Other when the month has that category), day 1 at 00:00, amount 0, count 1.
 - **SAVE-023** After loading, money in the same hour still merges into the loaded charges.
 - **SAVE-024** A file that can't be written or read is reported in the log ("[MonthlyExpenseSheet] Could not write
   <file>" / "Could not read <file>"), and the records in memory stay empty after a failed read.

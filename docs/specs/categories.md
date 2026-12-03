@@ -24,8 +24,9 @@ own popup.
 - **CAT-021** Income while an animal sale runs (the game's animal sell event, and FS25_ExcessAnimalsSold's event when
   that mod is active) is listed as "Sold <animal type>": the type's group title (Goats), else its name in words with
   a capital first letter (Water buffalo, Cow); "?" when it has no name. Young and grown animals share one row.
-- **CAT-022** When FS25_ExcessAnimalsSold's event has no husbandry, the animal type is the first one named in its
-  message, case ignored ("Excess animals sold - 5 goat" is goats); none named: the game's money type is kept.
+- **CAT-022** When an animal sell event has no husbandry (FS25_ExcessAnimalsSold's event), the animal type is the
+  first type in the game's animal list whose name its message contains, case ignored ("Excess animals sold - 5 goat"
+  is goats); none named: the game's money type is kept.
 - **CAT-023** Income paid while a production point's code runs (its direct sell) is listed as "Sold <products>": the
   products its active productions sell directly, each once, in order, joined with ", " ("Sold Flour, Bread"); a
   product the game doesn't know shows as its number, and "?" when it sells nothing directly.
@@ -33,10 +34,13 @@ own popup.
   money type.
 - **CAT-025** When a production point's code runs inside another's, money goes to the inner one, and to the outer one
   again after the inner one returns.
+- **CAT-026** When more than one of these runs at once, income goes to the first that applies: a selling station's
+  sale of a fill type the game knows, an animal sale, a production point, a placeable's hourly income (CAT-030).
 
 ## Buildings with hourly income
 - **CAT-030** Hourly income of a placeable with income per hour (generators, wind turbines, solar panels, towers),
-  paid as property income, is listed per placeable as "Generator: <name>".
+  paid as property income, is listed per placeable as "Generator: <name>" ("Generator: ?" when the placeable has no
+  name).
 - **CAT-031** When the farm owns more than one placeable of the same kind with income per hour, each is numbered by
   its place in the game's placeable list ("Wind Turbine 2"); other farms' placeables don't count.
 - **CAT-032** Money of another type paid while a placeable's hour runs keeps its own type.

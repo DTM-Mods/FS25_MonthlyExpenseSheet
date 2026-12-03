@@ -22,8 +22,9 @@ works with the mouse.
 - **SHEET-020** The header says "MONTHLY EXPENSE SHEET" and, on the right, the farm's name and "Year <n>" of the
   selected month ("Farm One   |   Year 13").
 - **SHEET-021** The month tabs are the months with records plus the selected month, oldest on the left, at most 6,
-  with the selected month always among them; each shows the month's short name in capitals (OCT), and the selected
-  tab is highlighted (dark text on the green header color).
+  with the selected month always among them, third from the left when there are enough months on both sides; each
+  shows the month's short name in capitals (OCT), and the selected tab is highlighted (dark text on the green header
+  color).
 - **SHEET-022** "<" and ">" beside the tabs step to the previous / next month like Q / E; each is dimmed when no more
   tabs are hidden on its side.
 - **SHEET-023** Under the tabs: the selected month's name in capitals with its year ("OCTOBER  -  Year 13") and the
@@ -35,7 +36,7 @@ works with the mouse.
 - **SHEET-030** The category table has the columns Category, Charges, Amount and Last month, and lists the
   categories of the selected side, biggest amount first; equal amounts are in a fixed order (by category key).
 - **SHEET-031** A row shows the category's name, its number of charges, its signed amount (expenses in orange, income
-  in green) and last month's amount of the same category ($0 when it had none).
+  in green) and last month's amount of the same category, without a sign ($0 when it had none).
 - **SHEET-032** An arrow at the end of a row compares the amount with last month's: up when it is bigger, down when
   smaller, "=" when they are within 0.5 of each other. It is red when that is bad (more expenses or less income) and
   green when it is good.
@@ -63,7 +64,9 @@ works with the mouse.
 ## Keys
 - **SHEET-070** Q / E (`MENU_PAGE_PREV` / `MENU_PAGE_NEXT`) step to the previous / next month that has records,
   skipping months without records and stopping at the oldest and the newest; from a month without records they go to
-  the nearest recorded month before / after it; without any records they do nothing.
+  the nearest recorded month before / after it, or, when there is none on that side, to the nearest one on the other
+  side (E in the current month, not recorded yet, goes to the newest recorded month); without any records they do
+  nothing.
 - **SHEET-071** Up / Down (`MENU_AXIS_UP_DOWN`) move the selection by one category, stopping at the first and the
   last; the details start at the top again.
 - **SHEET-072** Left / Right (`MENU_AXIS_LEFT_RIGHT`) show the expenses / the income side.
@@ -79,5 +82,6 @@ works with the mouse.
   it moves the category selection.
 
 ## Looks
-- **SHEET-090** The sheet is a 1600 x 900 panel (in 1920 x 1080 reference pixels) on a dimmed screen, with a green
-  header, and is readable and inside the screen at the game's resolutions. [manual]
+- **SHEET-090** The sheet's layout is readable and inside the screen at the game's resolutions. [manual]
+- **SHEET-091** The sheet is a 1600 x 900 panel centered in 1920 x 1080 reference pixels, over a black backdrop at 55%
+  that dims the whole screen, with a 60 pixel high green header across the panel's top.

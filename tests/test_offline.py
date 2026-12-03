@@ -497,12 +497,17 @@ def load_without_optional_game_parts():
     m2 = Mod(load_map=False)
     m2.run(r"""
     local ran = false
-    ExcessAnimalsSoldEvent = {run = function(event) ran = MonthlyExpenseSheet.sellingAnimalType; return 1, 2 end}
+    ExcessAnimalsSoldEvent = {run = function(event)
+        ran = MonthlyExpenseSheet.sellingAnimalType
+        g_currentMission:addMoney(event.price, 1, MoneyType.SOLD_ANIMALS, true)
+        return 1, 2
+    end}
     local before = ExcessAnimalsSoldEvent.run
     T_listener():loadMap("map.i3d")
     assert(ExcessAnimalsSoldEvent.run ~= before, "MOD-021 ExcessAnimalsSoldEvent.run is not hooked at loadMap")
-    local a, b = ExcessAnimalsSoldEvent.run({message = "Excess animals sold - 5 goat"})
-    eq(a + b, 3, "CAT-050 results of the wrapped run"); eq(ran.name, "GOAT", "CAT-021 CAT-022 animal type found from the message")
+    local a, b = ExcessAnimalsSoldEvent.run({message = "Excess animals sold - 5 goat", price = 640})
+    eq(a + b, 3, "CAT-050 results of the wrapped run"); eq(ran.name, "GOAT", "CAT-022 animal type found from the message")
+    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 640, "CAT-021 FS25_ExcessAnimalsSold's sale is listed as Sold Goats")
     eq(MonthlyExpenseSheet.sellingAnimalType, nil, "CAT-051 marker after the run")
     """)
 
@@ -1083,7 +1088,9 @@ def client_requests_data_when_opening():
     T_draw()
     assert(not T_has("Loading from server..."), "MP-023 loading text after the answer")
     assert(T_has("Fuel") and T_has("- $450"), "MP-022 the received category is not drawn")
-    D.close(); l:update(20000); eq(#sent, 2, "MP-010 requests after closing")
+    l:update(10000); eq(#sent, 3, "MP-010 the next request")
+    T_draw(); assert(not T_has("Loading from server..."), "MP-023 loading text while waiting for a later answer")
+    D.close(); l:update(20000); eq(#sent, 3, "MP-010 requests after closing")
     """)
     # the server never asks
     s = Mod()
@@ -1464,6 +1471,63 @@ def category_animal_sale_by_message():
     AnimalSellEvent.run({message = "Excess animals sold - 5 llama", price = 70, farmId = 1})
     eq(T_type(1, 1308, "soldAnimals", "finance_soldAnimals", true).amount, 70, "CAT-022 no animal named: the game's money type")
     eq(MonthlyExpenseSheet.sellingAnimalType, nil, "CAT-051 marker after the sale")
+    -- two animal types named: the first of the game's list (goats before cows), not the first in the message
+    eq(MonthlyExpenseSheet.findAnimalType("Sold 2 cow and 3 goat"), g_currentMission.animalSystem.types[1],
+        "CAT-022 the first type of the game's list that the message names")
+    """)
+
+
+@test
+def category_markers_order():
+    """when several sales or payments run at once, income goes to the first marker that applies"""
+    m = Mod()
+    m.run(r"""
+    local M = MonthlyExpenseSheet
+    local goat = g_currentMission.animalSystem.types[1]
+    local mill = {farmId = 1, activeProductions = {{outputs = {{type = 3, sellDirectly = true}}}}}
+    local solar = {configFileName = "solar.xml", spec_incomePerHour = {}, getName = function() return "Solar Panel" end,
+                   getOwnerFarmId = function() return 1 end}
+    g_currentMission.placeableSystem.placeables = {solar}
+    local function pay(amount, fillType, animal, point, placeable)
+        M.sellingFillType, M.sellingAnimalType, M.productionPoint, M.incomePlaceable = fillType, animal, point, placeable
+        T_money(amount, 1, MoneyType.PROPERTY_INCOME)
+        M.clearContext()
+    end
+    pay(10, 2, goat, mill, solar)
+    eq(T_type(1, 1308, "mesSold", "Wheat", true).amount, 10, "CAT-026 a known fill type comes first")
+    pay(20, 99, goat, mill, solar)
+    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 20, "CAT-026 then the animal sale")
+    pay(30, nil, nil, mill, solar)
+    eq(T_type(1, 1308, "mesSold", "Flour", true).amount, 30, "CAT-026 then the production point")
+    pay(40, nil, nil, nil, solar)
+    eq(T_type(1, 1308, "mesGenerator", "Solar Panel", true).amount, 40, "CAT-026 then the placeable's hourly income")
+    eq(T_type(1, 1308, "propertyIncome", "finance_propertyIncome", true), nil, "CAT-026 nothing kept the game's type")
+
+    -- a placeable without a name
+    local nameless = {configFileName = "tower.xml", income = 15, spec_incomePerHour = {}, getName = function() return nil end,
+                      getOwnerFarmId = function() return 1 end}
+    g_currentMission.placeableSystem.placeables = {solar, nameless}
+    PlaceableIncomePerHour.onHourChanged(nameless)
+    local t = T_type(1, 1308, "mesGenerator", "?", true)
+    assert(t ~= nil, "CAT-030 the nameless placeable's income is not listed")
+    eq(M.getTypeName(t), "Generator: ?", "CAT-030 name of a placeable without a name")
+    """)
+
+
+@test
+def sheet_panel_backdrop_and_header():
+    """the panel's size and place, the dimmed screen behind it and the green header (draw calls, 1920 x 1080 layout)"""
+    m = Mod()
+    m.run(r"""
+    MonthlyExpenseSheetDisplay.open(); T_draw()
+    local function near(a, b) return math.abs(a - b) < 1e-6 end
+    local function is(r, x, y, w, h) return near(r.x, x / 1920) and near(r.y, 1 - (y + h) / 1080) and near(r.w, w / 1920) and near(r.h, h / 1080) end
+    local backdrop, panel, header = T.rectList[1], T.rectList[2], T.rectList[3]
+    assert(is(backdrop, 0, 0, 1920, 1080), "SHEET-091 the backdrop covers the whole screen")
+    eq(backdrop.r + backdrop.g + backdrop.b, 0, "SHEET-091 the backdrop is black"); assert(near(backdrop.a, 0.55), "SHEET-091 the backdrop dims at 55%")
+    assert(is(panel, 160, 90, 1600, 900), "SHEET-091 the panel is 1600 x 900, centered")
+    assert(is(header, 160, 90, 1600, 60), "SHEET-091 the header is 60 high across the panel's top")
+    assert(near(header.r, 0.486) and near(header.g, 0.69) and near(header.b, 0.125) and header.a == 1, "SHEET-091 the header is green")
     """)
 
 
