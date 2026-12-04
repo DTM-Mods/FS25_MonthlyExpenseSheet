@@ -55,6 +55,9 @@ own popup.
 - **CAT-042** A popup of an animal sale that names an animal type moves the change to "Sold <animal type>" instead.
 - **CAT-043** Nothing moves when the popup has another money type, no text, a text of only numbers, dashes and
   spaces, or when no money was recorded since the last popup.
+- **CAT-044** A popup counts only for money recorded within the last second (1000 ms of the mod's update time): after
+  that the recorded change is no longer the popup's, so a later popup of the same money type with no new money
+  moves nothing.
 
 ## The game's functions
 - **CAT-050** The game's functions the mod wraps (a selling station's sale, a placeable's hourly income, the animal

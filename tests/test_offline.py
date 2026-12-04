@@ -781,6 +781,29 @@ def category_animals_and_popup_text():
 
 
 @test
+def popup_counts_only_for_money_just_recorded():
+    """a popup names money recorded within the last second; older money keeps its category"""
+    m = Mod()
+    m.run(r"""
+    local l, hud = T_listener(), g_currentMission.hud
+    T_at(13, 8, 2, 7, 15)
+    T_money(-30, 1, MoneyType.OTHER)
+    l:update(400); l:update(500)                            -- 900 ms later: still the popup's money
+    hud:showMoneyChange(MoneyType.OTHER, "Delivery Costs")
+    eq(T_type(1, 1308, "mesPopup", "Delivery Costs", false).amount, -30, "CAT-044 a popup within the second moves the money")
+    T_money(-20, 1, MoneyType.OTHER)
+    l:update(600); l:update(401)                            -- 1001 ms later, no new money
+    hud:showMoneyChange(MoneyType.OTHER, "Late popup")
+    eq(T_type(1, 1308, "mesPopup", "Late popup", false), nil, "CAT-044 a later popup with no new money moves nothing")
+    eq(T_type(1, 1308, "other", "finance_other", false).amount, -20, "CAT-044 the old change keeps its category")
+    eq(MonthlyExpenseSheet.lastRecord, nil, "CAT-044 the record is no longer the popup's after a second")
+    T_money(-5, 1, MoneyType.OTHER); l:update(1000)         -- exactly a second: still counts
+    hud:showMoneyChange(MoneyType.OTHER, "Delivery Costs")
+    eq(T_type(1, 1308, "mesPopup", "Delivery Costs", false).amount, -35, "CAT-044 a popup a second later still counts")
+    """)
+
+
+@test
 def category_other_money_gets_mod_name():
     """the game's "other" money paid from another mod's script is listed under that mod's title"""
     m = Mod()
@@ -1036,6 +1059,78 @@ def data_event_stream_round_trip():
     eq(next(MonthlyExpenseSheetDisplay.getMonths()), nil, "the sheet after an empty answer")
     """)
     assert not m.stream, m.stream
+
+
+@test
+def data_event_large_amounts_arrive_whole():
+    """amounts above what a 32-bit float holds arrive to the dollar, cents included"""
+    m = Mod()
+    m.run(r"""
+    T_at(13, 8, 1, 6, 0)
+    T_money(16777217.37, 1, MoneyType.SOLD_ANIMALS)        -- 2^24 + 1: the first whole dollar a Float32 loses
+    T_at(13, 8, 1, 7, 0)
+    T_money(123456789.5, 1, MoneyType.SOLD_ANIMALS)
+    T_money(-987654321012.25, 1, MoneyType.WAGES)          -- beyond a 32-bit integer too
+    MESDataEvent.new(1, MonthlyExpenseSheet.farms[1]):writeStream(5, T_connection(false, 7))
+    """)
+    kinds = [k for k, _, _ in m.stream]
+    # month header, 2 types: (str, str, bool, i32, i32, f32, i32 count), entries: (u16, u8, u8, u8, i32, i32, f32, i32)
+    assert kinds.count("f32") == 2 + 3, "MP-025 one Float32 (the cents) per amount: %s" % kinds
+    assert kinds.count("i32") == (2 + 3) * 2 + 5, "MP-025 two Int32 per amount plus the counts: %s" % kinds
+    first = kinds.index("bool") + 1
+    assert kinds[first:first + 4] == ["i32", "i32", "f32", "i32"], \
+        "MP-025 a total goes as Int32 high, Int32 low, Float32 cents, then the count: %s" % kinds[first:first + 4]
+    m.run(r"""
+    g_server = nil
+    local received = MESDataEvent.emptyNew()
+    received:readStream(5, T.serverConnection)
+    local sold = received.months[1308].types["soldAnimals|finance_soldAnimals+"]
+    local wages = received.months[1308].types["wagePayment|finance_wagePayment-"]
+    eq(math.floor(sold.amount), 140234006, "MP-025 a total above 16.7 million arrives to the dollar")
+    assert(math.abs(sold.amount - 140234006.87) < 0.001, "MP-025 with its cents: " .. string.format("%.4f", sold.amount))
+    eq(math.floor(wages.amount), -987654321013, "MP-025 a total beyond 32-bit integers arrives to the dollar")
+    assert(math.abs(wages.amount + 987654321012.25) < 0.001, "MP-025 negative, with its cents: " .. string.format("%.4f", wages.amount))
+    local amounts = {}
+    for _, e in ipairs(received.months[1308].entries) do table.insert(amounts, e.amount) end
+    table.sort(amounts)
+    eq(#amounts, 3, "MP-025 charges")
+    assert(math.abs(amounts[1] + 987654321012.25) < 0.001, "MP-025 a charge beyond 32-bit integers")
+    assert(math.abs(amounts[2] - 16777217.37) < 0.001, "MP-025 a charge of 2^24 + 1 dollars: " .. string.format("%.4f", amounts[2]))
+    assert(math.abs(amounts[3] - 123456789.5) < 0.001, "MP-025 a charge above 16.7 million")
+    """)
+    assert not m.stream, "stream not read to the end: %s" % m.stream
+
+
+@test
+def client_copy_belongs_to_its_farm():
+    """after a farm switch the client shows nothing of the old farm until the new farm's answer arrives"""
+    c = Mod(server=False)
+    c.run(r"""
+    local l, D = T_listener(), MonthlyExpenseSheetDisplay
+    local month = {year = 13, period = 8, types = {}, entries = {}}
+    MonthlyExpenseSheet.getType(month, "purchaseFuel", "finance_purchaseFuel", false).amount = -450
+    local farmOne = {[1308] = month}
+    D.open()
+    MESDataEvent.new(1, farmOne):run(T.serverConnection)
+    eq(D.getMonths(), farmOne, "MP-022 farm 1's records")
+    T_draw(); assert(T_has("- $450"), "MP-022 farm 1's category is drawn")
+
+    g_currentMission.playerFarmId = 2                      -- the player switches farms
+    eq(next(D.getMonths()), nil, "MP-026 after a farm switch the old farm's records are gone")
+    T_draw()
+    assert(not T_has("- $450"), "MP-026 the old farm's category is not drawn after the switch")
+    l:update(10000)
+    eq(T.serverConnection.sent[#T.serverConnection.sent].farmId, 2, "MP-010 the next request is for the new farm")
+    T_draw()
+    assert(T_has("Loading from server..."), "MP-026 with a request out the sheet waits for the new farm's answer")
+    assert(not T_has("- $450"), "MP-026 the old farm's category is not drawn while waiting")
+    local farmTwo = {[1307] = {year = 13, period = 7, types = {}, entries = {}}}
+    MESDataEvent.new(2, farmTwo):run(T.serverConnection)
+    eq(D.getMonths(), farmTwo, "MP-026 the new farm's answer is shown")
+    T_draw(); assert(not T_has("Loading from server..."), "MP-026 no loading text after the new farm's answer")
+    g_currentMission.playerFarmId = 1
+    eq(next(D.getMonths()), nil, "MP-026 farm 2's records are not shown for farm 1")
+    """)
 
 
 @test

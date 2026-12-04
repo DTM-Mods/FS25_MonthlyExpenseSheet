@@ -45,6 +45,24 @@ MESDataEvent = {}
 local MESDataEvent_mt = Class(MESDataEvent, Event)
 InitEventClass(MESDataEvent, "MESDataEvent")
 
+-- Amounts go whole: the game's streams have no 64-bit float, and a 32-bit float loses whole dollars above
+-- $16.7 million. The whole dollars go as two Int32 (high and low 31 bits), the part below a dollar as a Float32.
+MESDataEvent.AMOUNT_SPLIT = 2147483648  -- 2^31
+
+function MESDataEvent.writeAmount(streamId, amount)
+    local whole = math.floor(amount)
+    local high = math.floor(whole / MESDataEvent.AMOUNT_SPLIT)
+    streamWriteInt32(streamId, high)
+    streamWriteInt32(streamId, whole - high * MESDataEvent.AMOUNT_SPLIT)
+    streamWriteFloat32(streamId, amount - whole)
+end
+
+function MESDataEvent.readAmount(streamId)
+    local high = streamReadInt32(streamId)
+    local low = streamReadInt32(streamId)
+    return high * MESDataEvent.AMOUNT_SPLIT + low + streamReadFloat32(streamId)
+end
+
 function MESDataEvent.emptyNew()
     return Event.new(MESDataEvent_mt)
 end
@@ -81,7 +99,7 @@ function MESDataEvent:writeStream(streamId, connection)
             streamWriteString(streamId, moneyType.statistic)
             streamWriteString(streamId, moneyType.title)
             streamWriteBool(streamId, moneyType.isIncome)
-            streamWriteFloat32(streamId, moneyType.amount)
+            MESDataEvent.writeAmount(streamId, moneyType.amount)
             streamWriteInt32(streamId, moneyType.count)
         end
 
@@ -98,7 +116,7 @@ function MESDataEvent:writeStream(streamId, connection)
             streamWriteUInt8(streamId, entry.day)
             streamWriteUInt8(streamId, entry.hour)
             streamWriteUInt8(streamId, entry.minute)
-            streamWriteFloat32(streamId, entry.amount)
+            MESDataEvent.writeAmount(streamId, entry.amount)
             streamWriteInt32(streamId, entry.count)
         end
     end
@@ -122,7 +140,7 @@ function MESDataEvent:readStream(streamId, connection)
             local title = streamReadString(streamId)
             local isIncome = streamReadBool(streamId)
             local moneyType = MonthlyExpenseSheet.getType(month, statistic, title, isIncome)
-            moneyType.amount = streamReadFloat32(streamId)
+            moneyType.amount = MESDataEvent.readAmount(streamId)
             moneyType.count = streamReadInt32(streamId)
             table.insert(typeList, moneyType)
         end
@@ -134,7 +152,7 @@ function MESDataEvent:readStream(streamId, connection)
                 day = streamReadUInt8(streamId),
                 hour = streamReadUInt8(streamId),
                 minute = streamReadUInt8(streamId),
-                amount = streamReadFloat32(streamId),
+                amount = MESDataEvent.readAmount(streamId),
                 count = streamReadInt32(streamId)
             }
             if moneyType ~= nil then

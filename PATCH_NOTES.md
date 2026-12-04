@@ -4,6 +4,12 @@
 
 # Patch notes
 
+## 1.0.0.4
+
+- Fix: in multiplayer, amounts above $16.7 million showed a few dollars off on the players' sheets (they were sent as 32-bit floats). They now arrive exactly, cents included.
+- Fix: after switching farms in multiplayer, the sheet kept showing the old farm's records until the server answered. It now shows the new farm's sheet as loading instead.
+- Fix: a mod's own popup text could move an older money change of the same type into its category when no new money came with it. A popup now only counts for money recorded within the last second.
+
 ## 1.0.0.3
 
 - Fix: pressing E (or the right arrow) in the current month before anything was recorded in it jumped back to the oldest month. It now goes to the newest month that has records.

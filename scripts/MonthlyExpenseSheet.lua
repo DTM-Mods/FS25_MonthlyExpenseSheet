@@ -23,6 +23,7 @@ MonthlyExpenseSheet.UNTRACKED = "mesUntracked"
 MonthlyExpenseSheet.GENERATOR = "mesGenerator"
 MonthlyExpenseSheet.SOLD = "mesSold"
 MonthlyExpenseSheet.POPUP = "mesPopup"
+MonthlyExpenseSheet.POPUP_WINDOW = 1000 -- ms: a popup's text names money recorded at most this long ago
 -- generic "other" money gets the paying mod's name appended to its title: title .. SOURCE_SEPARATOR .. mod title
 MonthlyExpenseSheet.SOURCE_SEPARATOR = "@@"
 
@@ -179,7 +180,7 @@ function MonthlyExpenseSheet.onAddMoney(mission, amount, farmId, moneyType, ...)
     local year, period, day, hour, minute = MonthlyExpenseSheet.getNow()
     MonthlyExpenseSheet.record(farmId, amount, statistic, title, year, period, day, hour, minute)
     MonthlyExpenseSheet.lastRecord = {farmId = farmId, amount = amount, statistic = statistic, title = title, moneyType = moneyType,
-        year = year, period = period, day = day, hour = hour, minute = minute}
+        year = year, period = period, day = day, hour = hour, minute = minute, age = 0}
 
     local balance = MonthlyExpenseSheet.balances[farmId]
     if balance ~= nil then
@@ -375,6 +376,17 @@ function MonthlyExpenseSheet.onAnimalSellRun(event, superFunc, ...)
         MonthlyExpenseSheet.sellingAnimalType = MonthlyExpenseSheet.findAnimalType(event.message)
     end
     return endAnimalSelling(superFunc(event, ...))
+end
+
+-- a popup only names money recorded within the last POPUP_WINDOW ms; older money is no longer "just paid"
+function MonthlyExpenseSheet.ageLastRecord(dt)
+    local last = MonthlyExpenseSheet.lastRecord
+    if last ~= nil then
+        last.age = last.age + dt
+        if last.age > MonthlyExpenseSheet.POPUP_WINDOW then
+            MonthlyExpenseSheet.lastRecord = nil
+        end
+    end
 end
 
 -- When a mod puts its own text in the money popup in the top right corner (e.g. "Excess animals - 5 Baby goats"),
@@ -682,6 +694,7 @@ end
 
 function MonthlyExpenseSheet:update(dt)
     MonthlyExpenseSheet.clearContext()
+    MonthlyExpenseSheet.ageLastRecord(dt)
     if g_server ~= nil then
         MonthlyExpenseSheet.checkBalances(dt)
     end

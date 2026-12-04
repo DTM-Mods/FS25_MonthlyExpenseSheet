@@ -108,6 +108,7 @@ local state = {
     isOpen = false,
     eventIds = {},
     months = nil,           -- client copy (multiplayer)
+    monthsFarmId = nil,     -- the farm the client copy belongs to
     isWaiting = false,
     refreshTimer = 0,
     monthKey = nil,         -- selected month
@@ -120,6 +121,7 @@ local state = {
 function MonthlyExpenseSheetDisplay.load()
     state.isOpen = false
     state.months = nil
+    state.monthsFarmId = nil
 end
 
 function MonthlyExpenseSheetDisplay.delete()
@@ -136,7 +138,15 @@ function MonthlyExpenseSheetDisplay.getMonths()
     if g_server ~= nil then
         return MonthlyExpenseSheet.farms[MonthlyExpenseSheetDisplay.getFarmId()] or {}
     end
-    return state.months or {}
+    return MonthlyExpenseSheetDisplay.getClientCopy() or {}
+end
+
+-- the client's copy of the records, nil when it has none for the player's current farm
+function MonthlyExpenseSheetDisplay.getClientCopy()
+    if state.monthsFarmId ~= MonthlyExpenseSheetDisplay.getFarmId() then
+        return nil
+    end
+    return state.months
 end
 
 function MonthlyExpenseSheetDisplay.getSortedMonthKeys()
@@ -261,6 +271,7 @@ end
 function MonthlyExpenseSheetDisplay.onDataReceived(farmId, months)
     if farmId == MonthlyExpenseSheetDisplay.getFarmId() then
         state.months = months
+        state.monthsFarmId = farmId
         state.isWaiting = false
     end
 end
@@ -416,7 +427,7 @@ function MonthlyExpenseSheetDisplay.draw()
     MonthlyExpenseSheetDisplay.drawDetails(month, categories[state.selected])
     MonthlyExpenseSheetDisplay.drawKeyHints()
 
-    if g_server == nil and state.isWaiting and state.months == nil then
+    if g_server == nil and state.isWaiting and MonthlyExpenseSheetDisplay.getClientCopy() == nil then
         label(PANEL_X + PANEL_W / 2, PANEL_Y + PANEL_H / 2, 24, text("mes_loading"), COLOR.textDim, true, RenderText.ALIGN_CENTER)
     end
 
