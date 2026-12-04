@@ -44,8 +44,8 @@ every one of them, sorted by in-game month, so you can see where your money went
 
 - Every expense and income category for the month, named like the popup, with the number of charges, the
   month's total and last month's total, with an up / down arrow: red when it got worse, green when it got better.
-- Every single charge in the selected category with its date and time. Small charges of the same kind in the
-  same in-game hour are merged into one line.
+- Every single charge in the selected category with its date and time. Charges of the same kind in the same
+  in-game hour are merged into one line.
 - Total expenses, total income and net for the month.
 - **Untracked balance changes**: money that changed without a popup, so the sheet always adds up to your balance.
 

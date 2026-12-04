@@ -539,7 +539,7 @@ function MonthlyExpenseSheet.getSavegameFilename()
 end
 
 function MonthlyExpenseSheet.saveToXMLFile(missionInfo)
-    if g_server == nil or missionInfo == nil or missionInfo.savegameDirectory == nil then
+    if g_server == nil or missionInfo == nil or missionInfo.savegameDirectory == nil or missionInfo.savegameDirectory == "" then
         return
     end
 
@@ -669,11 +669,14 @@ end
 -- mod listener -----------------------------------------------------------------------------------------
 
 function MonthlyExpenseSheet:loadMap(filename)
-    if ExcessAnimalsSoldEvent ~= nil and ExcessAnimalsSoldEvent.run ~= nil then
+    -- hooked once: a map loaded again finds our own wrapper there and leaves it
+    if ExcessAnimalsSoldEvent ~= nil and ExcessAnimalsSoldEvent.run ~= nil
+        and ExcessAnimalsSoldEvent.run ~= MonthlyExpenseSheet.excessAnimalsRun then
         local superExcessRun = ExcessAnimalsSoldEvent.run
-        ExcessAnimalsSoldEvent.run = function(event, ...)
+        MonthlyExpenseSheet.excessAnimalsRun = function(event, ...)
             return MonthlyExpenseSheet.onAnimalSellRun(event, superExcessRun, ...)
         end
+        ExcessAnimalsSoldEvent.run = MonthlyExpenseSheet.excessAnimalsRun
     end
 
     local hud = g_currentMission.hud
@@ -690,6 +693,10 @@ function MonthlyExpenseSheet:deleteMap()
     MonthlyExpenseSheetDisplay.delete()
     MonthlyExpenseSheet.farms = {}
     MonthlyExpenseSheet.balances = {}
+    MonthlyExpenseSheet.balanceTimer = 0
+    MonthlyExpenseSheet.lastRecord = nil
+    MonthlyExpenseSheet.sourceMods = {}
+    MonthlyExpenseSheet.clearContext()
 end
 
 function MonthlyExpenseSheet:update(dt)

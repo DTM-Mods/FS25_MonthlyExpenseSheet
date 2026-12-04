@@ -18,3 +18,5 @@ use. The mod loads with the game parts it hooks into, and also without the optio
   event, the mod manager, the HUD, the animal system, the mission info, the game's money and month formats and other
   mods' texts.
 - **MOD-021** FS25_ExcessAnimalsSold's event is hooked when the map loads, if that mod is active by then.
+- **MOD-022** Loading a map again doesn't hook FS25_ExcessAnimalsSold's event a second time: its `run` stays the
+  same function, and a sale runs that mod's code once.

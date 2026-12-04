@@ -11,7 +11,7 @@ What to enter in the GIANTS ModHub upload form for this mod. Each text box below
 | Title English | Monthly Expense Sheet Pro Edition |
 | Title German | Monatliche Ausgabenübersicht Pro Edition |
 | Title French | Relevé mensuel des dépenses Pro Edition |
-| Version | `0` `2` `2` `1` |
+| Version | `1` `0` `0` `5` |
 | Author | DTM Mods, PropaineX |
 | Manufacturer | Lizard |
 | Category 1 | Gameplay |

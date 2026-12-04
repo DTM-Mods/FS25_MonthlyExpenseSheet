@@ -42,3 +42,6 @@ check once a second catches money that changes without going through `addMoney`.
 
 ## Leaving the savegame
 - **REC-060** Leaving the savegame closes the open sheet and clears all records and balances in memory.
+- **REC-061** Leaving the savegame also forgets the money last recorded (a popup in the next savegame moves
+  nothing), the markers of a running sale, production point or hourly income, and which mod each script belongs to
+  (CAT-040); the balance check starts over, so the next savegame's first update only remembers its balances.

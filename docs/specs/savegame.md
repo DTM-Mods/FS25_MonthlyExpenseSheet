@@ -11,6 +11,8 @@ and reads them back when the savegame loads. Clients never read or write the fil
   `.entry(i)#type/#day/#hour/#minute/#amount/#count`).
 - **SAVE-012** Without a savegame folder (a new game not saved yet) nothing is written; a client never writes the
   file.
+- **SAVE-013** A savegame folder with an empty name counts as no folder: nothing is written (not
+  `/monthlyExpenseSheet.xml` at the top of the drive) and nothing is read.
 
 ## Loading
 - **SAVE-020** When the map loads on the server, the records are read from that file and are the same as when they

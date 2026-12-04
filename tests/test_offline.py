@@ -513,6 +513,74 @@ def load_without_optional_game_parts():
 
 
 @test
+def leaving_savegame_forgets_the_last_money_and_caches():
+    """deleteMap also forgets the last recorded money, the sale markers, the mod cache and the balance timer"""
+    m = Mod()
+    m.run(r"""
+    local l, hud = T_listener(), g_currentMission.hud
+    l:update(16); l:update(300)                    -- balance check ran, timer is running
+    local pay = assert(loadstring("g_currentMission:addMoney(-75, 1, MoneyType.OTHER, true) return 1", "@C:/mods/FS25_Delivery/scripts/Delivery.lua"))
+    pay()
+    assert(MonthlyExpenseSheet.lastRecord ~= nil, "money recorded before leaving")
+    eq(MonthlyExpenseSheet.sourceMods["@C:/mods/FS25_Delivery/scripts/Delivery.lua"], "Delivery Mod", "mod cache before leaving")
+    MonthlyExpenseSheet.sellingStation, MonthlyExpenseSheet.sellingFillType = {}, 2
+    MonthlyExpenseSheet.sellingAnimalType, MonthlyExpenseSheet.productionPoint, MonthlyExpenseSheet.incomePlaceable = {}, {}, {}
+    l:deleteMap()
+    eq(MonthlyExpenseSheet.lastRecord, nil, "REC-061 the money last recorded after leaving")
+    eq(T_count(MonthlyExpenseSheet.sourceMods), 0, "REC-061 the mod cache after leaving")
+    eq(MonthlyExpenseSheet.balanceTimer, 0, "REC-061 the balance check starts over")
+    for _, name in ipairs({"sellingStation", "sellingFillType", "sellingAnimalType", "productionPoint", "incomePlaceable"}) do
+        eq(MonthlyExpenseSheet[name], nil, "REC-061 marker " .. name .. " after leaving")
+    end
+
+    -- the next savegame: a popup before any new money moves nothing, and the mod list is read again
+    g_currentMission.missionInfo.savegameDirectory = "C:/savegame2"
+    l:loadMap("map.i3d")
+    hud:showMoneyChange(MoneyType.OTHER, "Delivery Costs")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "REC-061 a popup in the next savegame records nothing")
+    g_modManager.mods = {g_modManager.mods[1]}     -- FS25_Delivery is not active in this savegame
+    pay()
+    eq(T_type(1, 1308, "other", "finance_other@@Delivery Mod", false), nil, "REC-061 a mod of the last savegame is not named")
+    eq(T_type(1, 1308, "other", "finance_other", false).amount, -75, "REC-061 the money keeps the game's type")
+    l:update(16)
+    eq(T_type(1, 1308, "mesUntracked", "", true), nil, "REC-061 the first update only remembers the balances")
+    eq(T_type(1, 1308, "mesUntracked", "", false), nil, "REC-061 the first update only remembers the balances")
+    assert(MonthlyExpenseSheet.balances[1] ~= nil, "REC-061 the balance check ran at the first update")
+    """)
+
+
+@test
+def excess_animals_event_hooked_once():
+    """loading a map again doesn't wrap FS25_ExcessAnimalsSold's event once more"""
+    m = Mod(load_map=False)
+    m.run(r"""
+    local runs = 0
+    ExcessAnimalsSoldEvent = {run = function(event)
+        runs = runs + 1
+        g_currentMission:addMoney(event.price, 1, MoneyType.SOLD_ANIMALS, true)
+    end}
+    local l = T_listener()
+    l:loadMap("map.i3d")
+    local hooked = ExcessAnimalsSoldEvent.run
+    l:deleteMap(); l:loadMap("map.i3d"); l:deleteMap(); l:loadMap("map.i3d")
+    eq(ExcessAnimalsSoldEvent.run, hooked, "MOD-022 run after loading the map again")
+    local wrappers = 0
+    local onAnimalSellRun = MonthlyExpenseSheet.onAnimalSellRun
+    MonthlyExpenseSheet.onAnimalSellRun = function(...) wrappers = wrappers + 1; return onAnimalSellRun(...) end
+    ExcessAnimalsSoldEvent.run({message = "Excess animals sold - 5 goat", price = 640})
+    MonthlyExpenseSheet.onAnimalSellRun = onAnimalSellRun
+    eq(wrappers, 1, "MOD-022 the sale passes the mod's wrapper once")
+    eq(runs, 1, "MOD-022 the other mod's code runs once")
+    eq(T_type(1, 1308, "mesSold", "Goats", true).amount, 640, "MOD-022 CAT-021 the sale is still listed as Sold Goats")
+    -- a new class of that mod (loaded again) is hooked again
+    local newRun = function(event) runs = runs + 10 end
+    ExcessAnimalsSoldEvent = {run = newRun}
+    l:loadMap("map.i3d")
+    assert(ExcessAnimalsSoldEvent.run ~= newRun, "MOD-021 a new event class is hooked at loadMap")
+    """)
+
+
+@test
 def texts_and_actions_exist_in_moddesc():
     """every mes_* text and MES_* action the Lua uses is declared in modDesc.xml"""
     src = "".join(read_script(s) for s in SCRIPTS)
@@ -937,6 +1005,15 @@ def savegame_round_trip():
     MonthlyExpenseSheet.loadFromXMLFile(); g_currentMission.missionInfo:saveToXMLFile()
     """)
     assert len(m.disk) == 1, "SAVE-012 written without a savegame folder: %s" % list(m.disk)
+    m.run(r"""
+    g_currentMission.missionInfo.savegameDirectory = ""
+    eq(MonthlyExpenseSheet.getSavegameFilename(), nil, "SAVE-013 no file name for an empty savegame folder")
+    MonthlyExpenseSheet.farms = {}; T_listener():loadMap("map.i3d")
+    eq(T_count(MonthlyExpenseSheet.farms), 0, "SAVE-013 nothing read from an empty savegame folder")
+    MonthlyExpenseSheet.farms[1] = {}
+    g_currentMission.missionInfo:saveToXMLFile()
+    """)
+    assert list(m.disk) == ["C:/savegame1/monthlyExpenseSheet.xml"],         "SAVE-013 written with an empty savegame folder name: %s" % list(m.disk)
     # a client neither loads nor saves
     c = Mod(server=False)
     c.disk["C:/savegame1/monthlyExpenseSheet.xml"] = root

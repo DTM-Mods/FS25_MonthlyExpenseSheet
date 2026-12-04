@@ -4,6 +4,12 @@
 
 # Patch notes
 
+## 1.0.0.5
+
+- Fix: leaving a savegame now also forgets the last money change, the running sale markers, which mod each script belongs to and the balance check timer, so a popup right after loading another savegame can't move money there.
+- Fix: with FS25_ExcessAnimalsSold, loading a savegame again hooked that mod's animal sale once more each time. It is now hooked only once.
+- Fix: a savegame folder with an empty name would have saved the records at the top of the drive (`/monthlyExpenseSheet.xml`). Nothing is saved then, as for a new game not saved yet.
+
 ## 1.0.0.4
 
 - Fix: in multiplayer, amounts above $16.7 million showed a few dollars off on the players' sheets (they were sent as 32-bit floats). They now arrive exactly, cents included.
